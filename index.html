@@ -1,0 +1,4011 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Viewing Party 3D - Rạp Chiếu Phim Trực Tuyến</title>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800;900&display=swap" rel="stylesheet" />
+  <script src="https://cdn.tailwindcss.com"></script>
+
+  <style>
+    * { box-sizing: border-box; font-family: 'Be Vietnam Pro', 'Inter', sans-serif; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background-color: #0b0910;
+      color: #f5f5f4;
+      user-select: none;
+    }
+
+    /* Lớp CSS3D màn hình YouTube nằm ở lớp dưới để nhân vật 3D đè lên trên không bị mất đầu */
+    #css3dOverlayContainer {
+      position: fixed;
+      inset: 0;
+      z-index: 1;
+      pointer-events: none;
+      overflow: hidden;
+      background-color: #0c0914;
+    }
+
+    /* Lớp WebGL 3D nằm phía trên CSS3D với nền trong suốt, xuyên thấu đúng khung màn hình */
+    #webglCanvasContainer {
+      position: fixed;
+      inset: 0;
+      z-index: 2;
+      pointer-events: auto;
+      background: transparent;
+    }
+
+    #theaterScreenCss3dWrapper {
+      width: 1280px;
+      height: 720px;
+      position: relative;
+      background: #06060a;
+      border-radius: 16px;
+      overflow: hidden;
+      box-shadow: 0 0 60px rgba(0, 0, 0, 0.9);
+      pointer-events: none;
+    }
+
+    /* Chặn khán giả thường bấm/tua trực tiếp lên iframe YouTube khi không phải ADMIN */
+    #viewerPlaybackLockShield {
+      position: absolute;
+      inset: 0;
+      z-index: 15;
+      background: transparent;
+      display: none;
+      cursor: not-allowed;
+    }
+    #viewerPlaybackLockShield.active {
+      display: block;
+    }
+
+    /* Thanh cảnh báo khi chạy trong khung nhúng/sandbox hoặc file:// */
+    .yt-embed-fallback-bar {
+      position: absolute;
+      left: 16px;
+      right: 16px;
+      bottom: 16px;
+      z-index: 25;
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 14px;
+      border-radius: 14px;
+      background: rgba(17, 13, 24, 0.92);
+      border: 1px solid rgba(251, 191, 36, 0.5);
+      backdrop-filter: blur(8px);
+      pointer-events: auto;
+    }
+    .yt-embed-fallback-bar.visible {
+      display: flex;
+    }
+
+    /* Lớp UI nổi phía trên canvas 3D */
+    #cinemaHudLayer {
+      position: fixed;
+      inset: 0;
+      z-index: 10;
+      pointer-events: none;
+    }
+    .hud-interactive {
+      pointer-events: auto;
+    }
+
+    @keyframes speakingPulse {
+      0%, 100% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.75); }
+      50% { box-shadow: 0 0 0 8px rgba(16, 185, 129, 0); }
+    }
+    .speaking-ring {
+      animation: speakingPulse 1.1s infinite;
+    }
+
+    @keyframes karaokeEchoPulse {
+      0%, 100% { box-shadow: 0 0 0 0 rgba(236, 72, 153, 0.75); }
+      50% { box-shadow: 0 0 0 10px rgba(236, 72, 153, 0); }
+    }
+    .karaoke-ring {
+      animation: karaokeEchoPulse 1.2s infinite;
+    }
+
+    @keyframes marqueeScroll {
+      0% { transform: translateX(100%); }
+      100% { transform: translateX(-100%); }
+    }
+    .marquee-track {
+      display: inline-block;
+      white-space: nowrap;
+      animation: marqueeScroll 24s linear infinite;
+    }
+
+    .custom-scroll::-webkit-scrollbar { width: 6px; height: 6px; }
+    .custom-scroll::-webkit-scrollbar-track { background: rgba(255, 255, 255, 0.04); border-radius: 999px; }
+    .custom-scroll::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.2); border-radius: 999px; }
+  </style>
+
+  <!-- Import map cho Three.js, CSS3DRenderer & Firebase Realtime Database -->
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/",
+        "firebase/app": "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js",
+        "firebase/database": "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js"
+      }
+    }
+  </script>
+</head>
+<body>
+  <!-- Nền WebGL 3D -->
+  <div id="webglCanvasContainer"></div>
+
+  <!-- Lớp CSS3D đồng bộ mặt phẳng màn hình rạp -->
+  <div id="css3dOverlayContainer">
+    <div id="theaterScreenCss3dWrapper">
+      <div id="ytPlayerHost" class="w-full h-full"></div>
+      <video id="fallbackMp4Player" playsinline preload="metadata" class="w-full h-full hidden bg-black object-contain"></video>
+      <div id="viewerPlaybackLockShield" title="Chỉ ADMIN mới có thể dừng, tua hoặc đổi phim"></div>
+      <div id="ytEmbedFallbackBar" class="yt-embed-fallback-bar">
+        <div class="text-xs text-amber-200 leading-snug">
+          ⚠️ Đang chạy trong khung nhúng/sandbox hoặc <code class="text-amber-300">file://</code> — nếu YouTube báo Lỗi 153, hãy mở tab riêng hoặc xem trực tiếp trên YouTube.
+        </div>
+        <div class="flex items-center gap-2 shrink-0">
+          <button type="button" onclick="openCurrentPageInTopTab()"
+                  class="px-3 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-black text-xs font-extrabold transition">
+            ↗ Mở Tab Riêng
+          </button>
+          <a id="directYouTubeWatchLink" href="https://www.youtube.com/watch" target="_blank" rel="noopener noreferrer"
+             class="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-extrabold transition">
+            ▶ Xem trên YouTube
+          </a>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Lớp giao diện HUD nổi -->
+  <div id="cinemaHudLayer">
+    <!-- Thanh điều hướng trên cùng -->
+    <header class="hud-interactive fixed top-0 inset-x-0 z-30 h-14 px-3 sm:px-5 bg-[#120e1a]/90 backdrop-blur-xl border-b border-white/10 flex items-center justify-between gap-2">
+      <div class="flex items-center gap-2.5 min-w-0">
+        <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-rose-500 via-amber-400 to-purple-600 flex items-center justify-center font-black text-black text-sm shadow-lg shrink-0">
+          3D
+        </div>
+        <div class="min-w-0">
+          <div class="flex items-center gap-2">
+            <span class="font-extrabold text-sm sm:text-base text-white truncate">Viewing Party 3D</span>
+            <span id="rtdbStatusBadge" class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-400/30 shrink-0">
+              Đang kết nối...
+            </span>
+          </div>
+          <div id="headerNowPlayingText" class="text-[11px] text-stone-400 truncate">
+            Rạp Đang Chờ • ADMIN Chưa Mở Phim
+          </div>
+        </div>
+      </div>
+
+      <!-- Cụm công cụ bên phải thanh header -->
+      <div class="flex items-center gap-1.5 sm:gap-2 shrink-0">
+        <!-- Số dư Xu cá nhân -->
+        <div class="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-amber-400/15 border border-amber-400/40 text-amber-300 text-xs font-extrabold">
+          <span>🪙</span>
+          <span id="headerCoinBalance">1,500</span>
+        </div>
+
+        <!-- Nút điều chỉnh âm lượng màn hình phim cá nhân cho mọi thành viên -->
+        <div class="flex items-center gap-1 px-2 py-1 rounded-xl bg-rose-500/15 border border-rose-400/35 text-rose-200 text-xs font-bold"
+             title="Âm lượng màn hình phim của riêng bạn">
+          <button type="button" id="screenVolMuteBtn" onclick="togglePersonalScreenMute()" class="hover:text-white transition">
+            <span id="screenVolIcon">🎬🔊</span>
+          </button>
+          <input id="personalScreenVolumeSlider" type="range" min="0" max="100" step="5" value="80"
+                 oninput="onPersonalScreenVolumeChange(this.value)"
+                 class="w-14 sm:w-20 accent-rose-400 cursor-pointer" />
+          <span id="personalScreenVolumeLabel" class="text-[10px] font-extrabold text-rose-200 w-8 text-right">80%</span>
+        </div>
+
+        <!-- Nút mở Kho Đồ cá nhân (Tóc, Áo Quần, Phụ Kiện) -->
+        <button type="button" onclick="openCharacterLockerModal()"
+                class="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-emerald-600/25 hover:bg-emerald-600/40 border border-emerald-400/45 text-emerald-200 text-xs font-extrabold transition"
+                title="Kho Đồ nhân vật: Tóc, Áo Quần, Phụ Kiện">
+          <span>🎒</span>
+          <span class="hidden sm:inline">Kho Đồ</span>
+        </button>
+
+        <!-- Nút mở Shop 20 bộ đồ & 30 phụ kiện -->
+        <button type="button" onclick="openFashionShopModal()"
+                class="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-fuchsia-600/30 hover:bg-fuchsia-600/45 border border-fuchsia-400/45 text-fuchsia-200 text-xs font-extrabold transition">
+          <span>🛍️</span>
+          <span class="hidden sm:inline">Shop</span>
+        </button>
+
+        <!-- Nút Mic trực tiếp 1 nút bấm -->
+        <button type="button" id="micMuteBtn" onclick="toggleDirectMicrophone()"
+                class="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-emerald-600/25 hover:bg-emerald-600/40 border border-emerald-400/45 text-emerald-200 text-xs font-extrabold transition"
+                title="Bật / Tắt Micro trực tiếp 1 nút bấm">
+          <span id="micMuteIcon">🎙️</span>
+          <span id="micMuteText" class="hidden md:inline">Mic Tắt</span>
+        </button>
+
+        <!-- Nút mở bảng chỉnh âm lượng từng người trong rạp -->
+        <button type="button" onclick="toggleAudienceVolumeMixer()"
+                class="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-teal-600/25 hover:bg-teal-600/40 border border-teal-400/45 text-teal-200 text-xs font-extrabold transition"
+                title="Chỉnh âm lượng từng người trong rạp">
+          <span>🔊</span>
+          <span class="hidden xl:inline">Âm Lượng</span>
+        </button>
+
+        <!-- Nút Order link YouTube chờ ADMIN duyệt -->
+        <button type="button" onclick="openVideoOrderModal()"
+                class="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/40 text-sky-200 text-xs font-extrabold transition"
+                title="Gửi link YouTube vào hàng đợi chờ ADMIN duyệt phát">
+          <span>📥</span>
+          <span class="hidden lg:inline">Order Phim</span>
+        </button>
+
+        <!-- Nút Đăng nhập ADMIN hoặc mở Bảng ADMIN -->
+        <button type="button" id="adminHeaderBtn" onclick="handleAdminHeaderClick()"
+                class="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-black text-xs font-extrabold shadow transition">
+          <span>👑</span>
+          <span id="adminHeaderBtnLabel">Admin</span>
+        </button>
+
+        <!-- Nút mở hồ sơ cá nhân / đổi tên / đổi ghế -->
+        <button type="button" onclick="openProfileModal()"
+                class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-bold text-white transition">
+          <span id="headerProfileSwatch" class="w-3 h-3 rounded-full bg-rose-500 inline-block"></span>
+          <span id="headerProfileName" class="max-w-[76px] truncate">Khán giả</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Dải thông báo chạy & trạng thái phát của ADMIN -->
+    <div class="hud-interactive fixed top-14 inset-x-0 z-20 h-8 bg-black/75 border-b border-white/10 flex items-center justify-between px-3 gap-3 text-[11px]">
+      <div id="adminPlaybackStatusBadge" class="px-2 py-0.5 rounded-md bg-rose-600/30 text-rose-200 border border-rose-400/30 font-bold shrink-0">
+        ⏸ CHỜ ADMIN MỞ PHIM
+      </div>
+      <div class="flex-1 overflow-hidden text-amber-200/90 font-medium">
+        <div id="theaterMarqueeText" class="marquee-track">
+          Chào mừng đến Rạp Chiếu Phim 3D! Click thẳng vào ghế bất kỳ từ mọi vị trí để ngồi, bấm "Ưu Tiên Xem Màn Hình" khi ngồi, dùng WASD đi lại hoặc nhấn F hát Karaoke Echo • Vào Kho Đồ & Shop 1,500 Xu mua 20 bộ đồ & 30 phụ kiện!
+        </div>
+      </div>
+      <div id="marqueeOnlineCounter" class="text-emerald-300 font-bold shrink-0">0 người</div>
+    </div>
+
+    <!-- Thanh điều khiển nhanh khi đang ngồi ghế (Ưu tiên xem màn hình rạp / Đứng dậy) -->
+    <div id="seatedScreenPriorityBar" style="display: none;"
+         class="hud-interactive fixed top-24 left-1/2 -translate-x-1/2 z-30 px-3.5 py-2 rounded-2xl bg-[#181224]/95 backdrop-blur-xl border border-amber-400/50 shadow-2xl flex items-center gap-2.5 text-xs">
+      <span id="seatedSeatBadge" class="px-2.5 py-1 rounded-xl bg-white/10 text-amber-300 font-extrabold">💺 Ghế C05</span>
+      <button type="button" id="priorityScreenBtn" onclick="toggleSeatScreenPriority()"
+              class="px-3 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-black font-extrabold transition">
+        🎬 Ưu Tiên Xem Màn Hình
+      </button>
+      <button type="button" onclick="standUpFromSeat()"
+              class="px-2.5 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-stone-200 font-bold transition">
+        🚶 Đứng Dậy
+      </button>
+    </div>
+
+    <!-- Thanh công cụ dọc bên phải -->
+    <aside class="hud-interactive fixed right-3 top-1/2 -translate-y-1/2 z-20 flex flex-col gap-2 bg-[#14101d]/85 backdrop-blur-xl p-2 rounded-2xl border border-white/10 shadow-2xl">
+      <button type="button" onclick="openCharacterLockerModal()" class="w-12 py-2 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/35 border border-emerald-400/35 flex flex-col items-center gap-0.5 text-[10px] font-bold text-emerald-200 transition">
+        <span class="text-base">🎒</span>
+        <span>Kho Đồ</span>
+      </button>
+      <button type="button" onclick="openFashionShopModal()" class="w-12 py-2 rounded-xl bg-fuchsia-500/20 hover:bg-fuchsia-500/35 border border-fuchsia-400/35 flex flex-col items-center gap-0.5 text-[10px] font-bold text-fuchsia-200 transition">
+        <span class="text-base">🛍️</span>
+        <span>Shop</span>
+      </button>
+      <button type="button" onclick="joinOrStartStageDanceQuest()" class="w-12 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/35 flex flex-col items-center gap-0.5 text-[10px] font-bold text-amber-200 transition">
+        <span class="text-base">💃</span>
+        <span>Nhảy</span>
+      </button>
+      <button type="button" onclick="focusCameraPreset('screen')" class="w-12 py-2 rounded-xl bg-white/5 hover:bg-white/15 flex flex-col items-center gap-0.5 text-[10px] font-bold text-stone-200 transition">
+        <span class="text-base">🎬</span>
+        <span>Màn Hình</span>
+      </button>
+      <button type="button" onclick="focusCameraPreset('seat')" class="w-12 py-2 rounded-xl bg-white/5 hover:bg-white/15 flex flex-col items-center gap-0.5 text-[10px] font-bold text-stone-200 transition">
+        <span class="text-base">💺</span>
+        <span>Ghế Tôi</span>
+      </button>
+      <button type="button" onclick="focusCameraPreset('overview')" class="w-12 py-2 rounded-xl bg-white/5 hover:bg-white/15 flex flex-col items-center gap-0.5 text-[10px] font-bold text-stone-200 transition">
+        <span class="text-base">🏟️</span>
+        <span>Toàn Cảnh</span>
+      </button>
+      <button type="button" onclick="toggleActionPickerDrawer()" class="w-12 py-2 rounded-xl bg-rose-500/20 hover:bg-rose-500/35 border border-rose-400/35 flex flex-col items-center gap-0.5 text-[10px] font-bold text-rose-200 transition">
+        <span class="text-base">⚡</span>
+        <span>Hành Động</span>
+      </button>
+    </aside>
+
+    <!-- Ngăn kéo hành động cá nhân -->
+    <div id="actionPickerDrawer" style="display: none;"
+         class="hud-interactive fixed right-20 top-1/2 -translate-y-1/2 z-30 w-72 rounded-2xl bg-[#181224]/95 backdrop-blur-xl border border-white/15 p-3.5 shadow-2xl space-y-2.5">
+      <div class="flex items-center justify-between border-b border-white/10 pb-2">
+        <span class="text-xs font-extrabold text-white">⚡ Hành Động Nhân Vật</span>
+        <button type="button" onclick="toggleActionPickerDrawer()" class="text-stone-400 hover:text-white text-xs">✕</button>
+      </div>
+      <div class="text-[11px] text-stone-400 leading-relaxed">
+        Click ghế bất kỳ từ mọi nơi để ngồi, dùng <b class="text-white">W/A/S/D</b> đi lại, <b class="text-white">F</b> ngồi/Karaoke Echo tại micro sân khấu. Bấm vào người gần bạn để tương tác!
+      </div>
+      <div class="grid grid-cols-2 gap-2 text-xs">
+        <button type="button" onclick="performSoloAction('wave')" class="p-2 rounded-xl bg-white/5 hover:bg-white/15 border border-white/10 text-left font-bold">👋 Giơ Tay Chào</button>
+        <button type="button" onclick="performSoloAction('hype')" class="p-2 rounded-xl bg-white/5 hover:bg-white/15 border border-white/10 text-left font-bold">🔥 Quẩy Lên</button>
+        <button type="button" onclick="performSoloAction('jump')" class="p-2 rounded-xl bg-white/5 hover:bg-white/15 border border-white/10 text-left font-bold">🦘 Nhảy Cao</button>
+        <button type="button" onclick="performSoloAction('oxygen')" class="p-2 rounded-xl bg-white/5 hover:bg-white/15 border border-white/10 text-left font-bold">🤿 Thở Oxy</button>
+        <button type="button" onclick="joinOrStartStageDanceQuest()" class="col-span-2 p-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/40 text-left font-extrabold text-amber-200">
+          💃 Lên Sân Khấu Nhảy (Tối đa 5 người • +10 Xu/điệu)
+        </button>
+      </div>
+    </div>
+
+    <!-- Thanh điều khiển điệu nhảy trên sân khấu (chỉ hiện khi đang nhảy trên sân khấu) -->
+    <div id="stageDanceControlBar" style="display: none;"
+         class="hud-interactive fixed bottom-24 left-1/2 -translate-x-1/2 z-30 px-4 py-2.5 rounded-2xl bg-[#1d1229]/95 backdrop-blur-xl border border-pink-400/50 shadow-2xl flex flex-wrap items-center gap-2">
+      <span class="text-xs font-extrabold text-pink-300">💃 Sân Khấu (<span id="stageSlotCountText">0</span>/5):</span>
+      <button type="button" onclick="switchStageDanceStyle('pop')" class="px-2.5 py-1 rounded-xl bg-white/10 hover:bg-pink-500/30 text-xs font-bold text-white transition">✨ Sôi Động (+10🪙)</button>
+      <button type="button" onclick="switchStageDanceStyle('roll')" class="px-2.5 py-1 rounded-xl bg-white/10 hover:bg-cyan-500/30 text-xs font-bold text-white transition">🤸 Lăn Lộn (+10🪙)</button>
+      <button type="button" onclick="switchStageDanceStyle('hiphop')" class="px-2.5 py-1 rounded-xl bg-white/10 hover:bg-amber-500/30 text-xs font-bold text-white transition">🧢 Hiphop (+10🪙)</button>
+      <button type="button" onclick="switchStageDanceStyle('headspin')" class="px-2.5 py-1 rounded-xl bg-white/10 hover:bg-purple-500/30 text-xs font-bold text-white transition">🌀 Xoay Đầu (+10🪙)</button>
+      <button type="button" onclick="switchStageDanceStyle('hype')" class="px-2.5 py-1 rounded-xl bg-white/10 hover:bg-rose-600/35 text-xs font-bold text-white transition">🔥 Bùng Nổ (+10🪙)</button>
+      <button type="button" onclick="finishOrLeaveStageDance()" class="px-2.5 py-1 rounded-xl bg-emerald-600/35 hover:bg-emerald-600/55 border border-emerald-400/40 text-xs font-extrabold text-emerald-200 transition">Rời Sân Khấu</button>
+    </div>
+
+    <!-- Hộp thoại xin phép hôn nhau -->
+    <div id="kissConsentPromptModal" style="display: none;"
+         class="hud-interactive fixed top-24 left-1/2 -translate-x-1/2 z-50 w-80 rounded-2xl bg-[#22132b]/98 border-2 border-pink-400 p-4 shadow-2xl text-center space-y-3">
+      <div class="text-2xl">💋</div>
+      <div id="kissConsentPromptText" class="text-xs font-bold text-white leading-relaxed">
+        Một người bạn muốn hôn bạn! Bạn có đồng ý không?
+      </div>
+      <div class="flex items-center justify-center gap-2.5">
+        <button type="button" onclick="respondKissConsent(true)" class="px-4 py-1.5 rounded-xl bg-pink-500 hover:bg-pink-400 text-white text-xs font-extrabold transition">
+          ❤️ Đồng Ý
+        </button>
+        <button type="button" onclick="respondKissConsent(false)" class="px-4 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-stone-200 text-xs font-bold transition">
+          🙅 Từ Chối
+        </button>
+      </div>
+    </div>
+
+    <!-- Menu tương tác trực tiếp khi click vào một nhân vật khác -->
+    <div id="peerInteractionMenu" style="display: none;"
+         class="hud-interactive fixed bottom-24 left-1/2 -translate-x-1/2 z-40 w-80 rounded-2xl bg-[#181224]/95 backdrop-blur-xl border border-amber-400/45 p-3.5 shadow-2xl space-y-2.5">
+      <div class="flex items-center justify-between border-b border-white/10 pb-2">
+        <div>
+          <div id="peerMenuTitle" class="text-xs font-extrabold text-amber-300">Tương tác nhân vật</div>
+          <div id="peerMenuSubtitle" class="text-[10px] text-stone-400">Hãy lại gần nhau trước khi tương tác</div>
+        </div>
+        <button type="button" onclick="closePeerInteractionMenu()" class="text-stone-400 hover:text-white text-xs">✕</button>
+      </div>
+      <div class="grid grid-cols-2 gap-2 text-xs">
+        <button type="button" onclick="triggerDualCharacterAction('handshake')" class="p-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/30 border border-emerald-400/35 flex items-center gap-1.5 font-bold text-emerald-200">
+          <span>🤝</span><span>Bắt Tay</span>
+        </button>
+        <button type="button" onclick="triggerDualCharacterAction('wave_at')" class="p-2 rounded-xl bg-sky-500/15 hover:bg-sky-500/30 border border-sky-400/35 flex items-center gap-1.5 font-bold text-sky-200">
+          <span>🙋</span><span>Vẫy Chào</span>
+        </button>
+        <button type="button" onclick="triggerDualCharacterAction('punch')" class="p-2 rounded-xl bg-rose-500/15 hover:bg-rose-500/30 border border-rose-400/35 flex items-center gap-1.5 font-bold text-rose-200">
+          <span>🥊</span><span>Đấm Văng Ghế</span>
+        </button>
+        <button type="button" onclick="triggerDualCharacterAction('kiss')" class="p-2 rounded-xl bg-pink-500/20 hover:bg-pink-500/35 border border-pink-400/45 flex items-center gap-1.5 font-bold text-pink-200">
+          <span>💋</span><span>Hôn (Xin phép)</span>
+        </button>
+        <button type="button" onclick="triggerDualCharacterAction('giant_hammer')" class="col-span-2 p-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/45 flex items-center justify-center gap-1.5 font-bold text-amber-200">
+          <span>🔨</span><span>Búa Đầu Siêu To Gõ Đầu (Choáng 4s)</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- Khung chat rạp 3D góc dưới trái -->
+    <section id="chatBoxContainer" class="hud-interactive fixed left-3 bottom-16 z-20 w-72 sm:w-80 rounded-2xl bg-[#120e1a]/85 backdrop-blur-xl border border-white/10 shadow-2xl overflow-hidden">
+      <div class="px-3 py-2 bg-white/5 border-b border-white/10 flex items-center justify-between">
+        <div class="flex items-center gap-1.5 text-xs font-extrabold text-white">
+          <span class="w-2 h-2 rounded-full bg-emerald-400 inline-block"></span>
+          <span>Chat Rạp 3D</span>
+        </div>
+        <button type="button" onclick="toggleChatCollapse()" id="chatCollapseBtn" class="text-[11px] text-stone-400 hover:text-white font-bold">
+          Thu gọn
+        </button>
+      </div>
+      <div id="chatBodyPanel">
+        <div id="chatFeedList" class="h-36 overflow-y-auto custom-scroll p-2.5 space-y-1.5 text-xs"></div>
+        <form onsubmit="sendChatMessage(event)" class="p-2 border-t border-white/10 flex items-center gap-1.5 bg-black/35">
+          <input id="chatMessageInput" type="text" maxlength="160" placeholder="Nhắn tin (hiện bong bóng trên đầu)..."
+                 class="flex-1 px-2.5 py-1.5 rounded-xl bg-white/10 border border-white/10 text-xs text-white placeholder:text-stone-400 focus:outline-none focus:border-amber-400" />
+          <button type="submit" class="px-3 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-black text-xs font-extrabold transition">
+            Gửi
+          </button>
+        </form>
+      </div>
+    </section>
+
+    <!-- Thanh gợi ý phím điều khiển dưới cùng -->
+    <footer class="hud-interactive fixed bottom-2 inset-x-3 z-20 flex items-center justify-between gap-2 px-3.5 py-2 rounded-2xl bg-[#120e1a]/85 backdrop-blur-xl border border-white/10 text-[11px] text-stone-300">
+      <div class="truncate">
+        <b class="text-amber-300">Click Ghế</b>: Ngồi ngay • <b class="text-amber-300">WASD</b>: Di chuyển • <b class="text-amber-300">Space</b>: Nhảy nhẹ • <b class="text-amber-300">F</b>: Ngồi/Karaoke Echo • <b class="text-amber-300">Enter</b>: Mở Chat
+      </div>
+      <div class="flex items-center gap-2 shrink-0">
+        <div id="roomOnlineCounter" class="text-emerald-300 font-bold shrink-0">0 người</div>
+        <button type="button" onclick="toggleAudienceVolumeMixer()"
+                class="px-2 py-0.5 rounded-md bg-teal-500/20 hover:bg-teal-500/35 border border-teal-400/35 text-teal-200 font-bold transition">
+          🔊 Mixer Người Nghe
+        </button>
+      </div>
+    </footer>
+
+    <!-- Bảng chỉnh âm lượng từng thành viên trong rạp -->
+    <div id="audienceVolumeMixerPanel" style="display: none;"
+         class="hud-interactive fixed top-24 left-3 z-30 w-80 max-h-72 rounded-2xl bg-[#161122]/95 backdrop-blur-xl border border-teal-400/40 shadow-2xl overflow-hidden flex flex-col">
+      <div class="px-3.5 py-2.5 bg-white/5 border-b border-white/10 flex items-center justify-between">
+        <span class="text-xs font-extrabold text-teal-300">🔊 Âm Lượng Từng Người Trong Rạp</span>
+        <button type="button" onclick="toggleAudienceVolumeMixer()" class="text-stone-400 hover:text-white text-xs font-bold">✕</button>
+      </div>
+      <div id="audienceVolumeList" class="p-3 space-y-2 overflow-y-auto custom-scroll text-xs">
+        <div class="text-stone-400 text-[11px]">Chưa có thành viên khác trong phòng.</div>
+      </div>
+    </div>
+
+    <!-- MODAL ĐẶT TÊN KHI MỚI VÀO & HỒ SƠ CÁ NHÂN / CHỌN SKIN MẶC ĐỊNH -->
+    <div id="profileModal" style="display: none;"
+         class="hud-interactive fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-4">
+      <div class="w-full max-w-md rounded-3xl bg-[#191324] border border-amber-400/45 p-5 shadow-2xl space-y-3.5">
+        <div class="flex items-center justify-between border-b border-white/10 pb-2.5">
+          <div>
+            <h3 id="profileModalTitle" class="text-base font-extrabold text-amber-300">✨ Thiết Lập Nhân Vật Vào Rạp</h3>
+            <p class="text-[11px] text-stone-400">Đặt tên nhân vật, chọn skin mặc định & ghế ngồi trước khi hòa mình vào rạp 3D.</p>
+          </div>
+          <button type="button" id="closeProfileModalBtn" onclick="closeProfileModal()" class="text-stone-400 hover:text-white">✕</button>
+        </div>
+
+        <div class="space-y-3 text-xs">
+          <div>
+            <label class="block text-stone-300 font-bold mb-1">Tên hiển thị của bạn</label>
+            <input id="profileNameInput" type="text" maxlength="24" placeholder="Nhập tên nhân vật..."
+                   class="w-full px-3 py-2 rounded-xl bg-black/60 border border-white/15 text-white focus:outline-none focus:border-amber-400" />
+          </div>
+
+          <div>
+            <label class="block text-stone-300 font-bold mb-1.5">Chọn Skin Mặc Định Ban Đầu</label>
+            <div id="starterSkinPresetGrid" class="grid grid-cols-2 gap-2 max-h-40 overflow-y-auto custom-scroll pr-1"></div>
+          </div>
+
+          <div>
+            <label class="block text-stone-300 font-bold mb-1">Chọn ghế ngồi (A01 – E10)</label>
+            <select id="profileSeatSelect"
+                    class="w-full px-3 py-2 rounded-xl bg-black/60 border border-white/15 text-white focus:outline-none focus:border-amber-400"></select>
+          </div>
+
+          <button type="button" onclick="saveProfileAndSit()"
+                  class="w-full py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-black font-extrabold transition">
+            Vào Rạp Ngay
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- MODAL KHO ĐỒ NHÂN VẬT (TÓC, ÁO QUẦN, PHỤ KIỆN) -->
+    <div id="characterLockerModal" style="display: none;"
+         class="hud-interactive fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5">
+      <div class="w-full max-w-4xl max-h-[88vh] rounded-3xl bg-[#161221] border border-emerald-400/40 shadow-2xl flex flex-col overflow-hidden">
+        <div class="px-5 py-3.5 bg-white/5 border-b border-white/10 flex items-center justify-between gap-3">
+          <div>
+            <h3 class="text-base sm:text-lg font-extrabold text-emerald-300">🎒 Kho Đồ Nhân Vật Của Tôi</h3>
+            <p class="text-[11px] text-stone-400">Đổi nhanh Tóc, Áo Quần & Phụ Kiện đã sở hữu hoặc mở Shop mua thêm đồ mới.</p>
+          </div>
+          <div class="flex items-center gap-2">
+            <button type="button" onclick="closeCharacterLockerModal(); openFashionShopModal();"
+                    class="px-3 py-1.5 rounded-xl bg-fuchsia-600/35 hover:bg-fuchsia-600/50 border border-fuchsia-400/40 text-fuchsia-200 text-xs font-extrabold transition">
+              + Mua Thêm Đồ
+            </button>
+            <button type="button" onclick="closeCharacterLockerModal()" class="px-2.5 py-1 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold">✕</button>
+          </div>
+        </div>
+
+        <div class="flex-1 grid grid-cols-1 md:grid-cols-12 overflow-hidden">
+          <div class="md:col-span-4 p-4 border-b md:border-b-0 md:border-r border-white/10 flex flex-col items-center justify-between bg-black/30">
+            <div id="lockerAvatarPreviewHost" class="w-full h-52 rounded-2xl bg-[#0d0914] border border-white/10 overflow-hidden"></div>
+            <div id="lockerEquippedSummary" class="w-full mt-3 p-3 rounded-xl bg-white/5 border border-white/10 text-[11px] text-stone-300 space-y-1"></div>
+          </div>
+
+          <div class="md:col-span-8 p-4 flex flex-col overflow-hidden">
+            <div class="flex flex-wrap gap-2 pb-3 border-b border-white/10 text-xs font-extrabold">
+              <button type="button" id="lockerTabHair" onclick="switchLockerTab('hair')" class="px-3 py-1.5 rounded-xl bg-emerald-500 text-black">💇 Tóc</button>
+              <button type="button" id="lockerTabApparel" onclick="switchLockerTab('apparel')" class="px-3 py-1.5 rounded-xl bg-white/10 text-stone-200 hover:bg-white/15">👕 Áo Quần</button>
+              <button type="button" id="lockerTabAccessory" onclick="switchLockerTab('accessory')" class="px-3 py-1.5 rounded-xl bg-white/10 text-stone-200 hover:bg-white/15">🎭 Phụ Kiện</button>
+            </div>
+            <div id="lockerItemsGrid" class="flex-1 overflow-y-auto custom-scroll pt-3 grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- MODAL SHOP THỜI TRANG 3D (20 BỘ ĐỒ: ÁO 300, QUẦN 300, TÓC 200 & 30 PHỤ KIỆN 50 XU) -->
+    <div id="fashionShopModal" style="display: none;"
+         class="hud-interactive fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5">
+      <div class="w-full max-w-5xl max-h-[90vh] rounded-3xl bg-[#171122] border border-fuchsia-400/35 shadow-2xl flex flex-col overflow-hidden">
+        <div class="px-5 py-3.5 bg-white/5 border-b border-white/10 flex items-center justify-between gap-3">
+          <div>
+            <h3 class="text-base sm:text-lg font-extrabold text-white">🛍️ Shop Thời Trang & Phụ Kiện 3D</h3>
+            <p class="text-[11px] text-stone-400">Áo: 300 Xu • Quần/Váy: 300 Xu • Tóc: 200 Xu (20 bộ phong cách) • Phụ kiện: 50 Xu (30 món)</p>
+          </div>
+          <div class="flex items-center gap-3">
+            <div class="px-3 py-1.5 rounded-xl bg-amber-400/20 border border-amber-400/40 text-amber-300 text-xs font-extrabold">
+              🪙 <span id="shopCoinBalance">1,500</span> Xu
+            </div>
+            <button type="button" onclick="closeFashionShopModal()" class="px-2.5 py-1 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold">✕</button>
+          </div>
+        </div>
+
+        <div class="flex-1 grid grid-cols-1 lg:grid-cols-12 overflow-hidden">
+          <div class="lg:col-span-4 p-4 border-b lg:border-b-0 lg:border-r border-white/10 flex flex-col items-center justify-between bg-black/30">
+            <div id="shopAvatarPreviewHost" class="w-full h-56 sm:h-64 rounded-2xl bg-[#0e0a16] border border-white/10 overflow-hidden"></div>
+            <div id="shopEquippedSummary" class="w-full mt-3 p-3 rounded-xl bg-white/5 border border-white/10 text-[11px] text-stone-300 space-y-1"></div>
+          </div>
+
+          <div class="lg:col-span-8 p-4 flex flex-col overflow-hidden">
+            <div class="flex flex-wrap gap-2 pb-3 border-b border-white/10 text-xs font-extrabold">
+              <button type="button" id="shopTabShirt" onclick="switchShopCategory('shirt')" class="px-3 py-1.5 rounded-xl bg-fuchsia-500 text-white">👕 Áo (300 Xu)</button>
+              <button type="button" id="shopTabPants" onclick="switchShopCategory('pants')" class="px-3 py-1.5 rounded-xl bg-white/10 text-stone-200 hover:bg-white/15">👖 Quần/Váy (300 Xu)</button>
+              <button type="button" id="shopTabHair" onclick="switchShopCategory('hair')" class="px-3 py-1.5 rounded-xl bg-white/10 text-stone-200 hover:bg-white/15">💇 Tóc (200 Xu)</button>
+              <button type="button" id="shopTabAccessory" onclick="switchShopCategory('accessory')" class="px-3 py-1.5 rounded-xl bg-white/10 text-stone-200 hover:bg-white/15">🎭 Phụ Kiện (50 Xu)</button>
+            </div>
+            <div id="shopCatalogGrid" class="flex-1 overflow-y-auto custom-scroll pt-3 grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- MODAL ORDER LINK YOUTUBE CHỜ ADMIN DUYỆT -->
+    <div id="videoOrderModal" style="display: none;"
+         class="hud-interactive fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+      <div class="w-full max-w-md rounded-2xl bg-[#191324] border border-sky-400/45 p-5 shadow-2xl space-y-3.5">
+        <div class="flex items-center justify-between border-b border-white/10 pb-2">
+          <h3 class="text-base font-extrabold text-white">📥 Order Link YouTube Tiếp Theo</h3>
+          <button type="button" onclick="closeVideoOrderModal()" class="text-stone-400 hover:text-white">✕</button>
+        </div>
+        <p class="text-xs text-stone-400">Gửi link YouTube bạn muốn xem tiếp — ADMIN sẽ xem hàng đợi và duyệt phát cho toàn rạp.</p>
+        <form onsubmit="submitUserVideoOrder(event)" class="space-y-2.5">
+          <input id="orderVideoTitleInput" type="text" placeholder="Tên phim / MV / video..." required
+                 class="w-full px-3 py-2 rounded-xl bg-black/60 border border-white/15 text-xs text-white focus:outline-none focus:border-sky-400" />
+          <input id="orderVideoUrlInput" type="text" placeholder="Dán link YouTube (watch?v=..., youtu.be/..., live/...)" required
+                 class="w-full px-3 py-2 rounded-xl bg-black/60 border border-white/15 text-xs text-white focus:outline-none focus:border-sky-400" />
+          <button type="submit" class="w-full py-2 rounded-xl bg-sky-500 hover:bg-sky-400 text-black text-xs font-extrabold transition">
+            Gửi Yêu Cầu Vào Hàng Đợi
+          </button>
+        </form>
+        <div class="pt-2 border-t border-white/10">
+          <div class="text-[11px] font-bold text-sky-300 mb-1.5">Danh sách đang chờ duyệt:</div>
+          <div id="viewerQueuePreviewList" class="space-y-1.5 max-h-36 overflow-y-auto custom-scroll text-xs"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- MODAL ĐĂNG NHẬP ADMIN -->
+    <div id="adminLoginModal" style="display: none;"
+         class="hud-interactive fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+      <div class="w-full max-w-sm rounded-2xl bg-[#191324] border border-amber-400/45 p-5 shadow-2xl space-y-3.5">
+        <div class="flex items-center justify-between border-b border-white/10 pb-2">
+          <h3 class="text-base font-extrabold text-amber-300">👑 Đăng Nhập Quyền ADMIN</h3>
+          <button type="button" onclick="closeAdminLoginModal()" class="text-stone-400 hover:text-white">✕</button>
+        </div>
+        <form onsubmit="submitAdminLogin(event)" class="space-y-3 text-xs">
+          <div>
+            <label class="block text-stone-300 font-bold mb-1">Tài khoản ADMIN</label>
+            <input id="adminUsernameInput" type="text" autocomplete="username" placeholder="ADMIN" required
+                   class="w-full px-3 py-2 rounded-xl bg-black/60 border border-white/15 text-white focus:outline-none focus:border-amber-400" />
+          </div>
+          <div>
+            <label class="block text-stone-300 font-bold mb-1">Mật khẩu</label>
+            <input id="adminPasswordInput" type="password" autocomplete="current-password" placeholder="•••••" required
+                   class="w-full px-3 py-2 rounded-xl bg-black/60 border border-white/15 text-white focus:outline-none focus:border-amber-400" />
+          </div>
+          <button type="submit" class="w-full py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-black font-extrabold transition">
+            Xác Nhận Quyền ADMIN
+          </button>
+        </form>
+      </div>
+    </div>
+
+    <!-- MODAL BẢNG ĐIỀU KHIỂN ADMIN -->
+    <div id="adminDashboardModal" style="display: none;"
+         class="hud-interactive fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5">
+      <div class="w-full max-w-2xl max-h-[90vh] rounded-3xl bg-[#181224] border border-amber-400/45 shadow-2xl flex flex-col overflow-hidden">
+        <div class="px-5 py-3.5 bg-white/5 border-b border-white/10 flex items-center justify-between gap-2">
+          <h3 class="text-base font-extrabold text-amber-300">👑 Bảng Điều Khiển ADMIN Rạp Chiếu 3D</h3>
+          <div class="flex items-center gap-2 shrink-0">
+            <button type="button" onclick="logoutAdminSession()"
+                    class="px-3 py-1 rounded-xl bg-rose-600/30 hover:bg-rose-600/50 border border-rose-400/45 text-xs font-extrabold text-rose-200 transition">
+              🚪 Đăng Xuất
+            </button>
+            <button type="button" onclick="closeAdminDashboardModal()" class="px-2.5 py-1 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-bold text-white">✕</button>
+          </div>
+        </div>
+
+        <div class="p-4 overflow-y-auto custom-scroll space-y-4 text-xs">
+          <div class="bg-black/45 p-3.5 rounded-xl border border-white/10 space-y-2.5">
+            <div class="font-bold text-amber-300">1. Điều Khiển Phim YouTube Đồng Bộ Toàn Rạp</div>
+            <input id="adminVideoTitleInput" type="text" placeholder="Tiêu đề phim đang chiếu..."
+                   class="w-full px-3 py-2 rounded-xl bg-black/60 border border-white/15 text-white focus:outline-none focus:border-amber-400" />
+            <div class="flex flex-col sm:flex-row gap-2">
+              <input id="adminYoutubeUrlInput" type="text" placeholder="Dán link YouTube (watch?v=..., youtu.be/..., live/..., shorts/...) hoặc ID 11 ký tự"
+                     class="flex-1 px-3 py-2 rounded-xl bg-black/60 border border-white/15 text-white focus:outline-none focus:border-amber-400" />
+              <button type="button" onclick="adminLoadAndPlayVideo()" class="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-extrabold shrink-0">
+                ▶ Phát Phim Ngay
+              </button>
+            </div>
+            <div class="flex flex-wrap items-center gap-2 pt-1">
+              <button type="button" onclick="adminTogglePlayPause()" class="px-3 py-1.5 rounded-xl bg-emerald-600/30 hover:bg-emerald-600/45 border border-emerald-400/40 text-emerald-200 font-bold">
+                ⏯ Tạm Dừng / Tiếp Tục
+              </button>
+              <button type="button" onclick="adminSeekRelative(-15)" class="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white font-bold">
+                ⏪ Tua -15s
+              </button>
+              <button type="button" onclick="adminSeekRelative(15)" class="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white font-bold">
+                ⏩ Tua +15s
+              </button>
+              <button type="button" onclick="adminResyncNow()" class="px-3 py-1.5 rounded-xl bg-sky-600/30 hover:bg-sky-600/45 border border-sky-400/40 text-sky-200 font-bold">
+                🔄 Đồng Bộ Lại
+              </button>
+            </div>
+          </div>
+
+          <div class="bg-black/45 p-3.5 rounded-xl border border-white/10 space-y-2.5">
+            <div class="flex items-center justify-between">
+              <span class="font-bold text-amber-300">2. Ánh Sáng Rạp, Quản Lý Mic & Hình Phạt Chuồng Chó</span>
+              <button type="button" onclick="adminToggleTheaterLights()" id="adminLightsToggleBtn"
+                      class="px-3 py-1.5 rounded-xl bg-indigo-600/35 hover:bg-indigo-600/55 border border-indigo-400/45 text-indigo-100 font-extrabold transition">
+                💡 Tắt Đèn Rạp
+              </button>
+            </div>
+            <div class="flex flex-col sm:flex-row gap-2 pt-1">
+              <select id="adminTargetUserSelect"
+                      class="flex-1 px-3 py-2 rounded-xl bg-black/60 border border-white/15 text-white focus:outline-none focus:border-amber-400">
+                <option value="">-- Chọn thành viên trong rạp --</option>
+              </select>
+              <div class="flex flex-wrap gap-1.5">
+                <button type="button" onclick="adminToggleUserMicFromDropdown()" class="px-2.5 py-2 rounded-xl bg-emerald-600/30 hover:bg-emerald-600/45 border border-emerald-400/45 text-emerald-200 font-bold">
+                  🎙️ Mute/Bật Mic
+                </button>
+                <button type="button" onclick="adminCageSelectedFromDropdown(true)" class="px-3 py-2 rounded-xl bg-amber-500/30 hover:bg-amber-500/45 border border-amber-400/50 text-amber-200 font-extrabold">
+                  🐕 Nhốt Chuồng
+                </button>
+                <button type="button" onclick="adminWhipCagedTarget()" class="px-3 py-2 rounded-xl bg-red-600/40 hover:bg-red-600/60 border border-red-400/50 text-red-100 font-extrabold">
+                  ⚡ Quất Roi
+                </button>
+                <button type="button" onclick="adminCageSelectedFromDropdown(false)" class="px-2.5 py-2 rounded-xl bg-emerald-600/30 hover:bg-emerald-600/45 border border-emerald-400/45 text-emerald-200 font-bold">
+                  🔓 Thả
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div class="bg-black/45 p-3.5 rounded-xl border border-sky-400/25 space-y-2">
+            <div class="font-bold text-sky-300">3. Hàng Đợi Order Link YouTube (ADMIN Duyệt Phát)</div>
+            <div class="flex gap-2">
+              <input id="adminQueueDirectUrlInput" type="text" placeholder="Thêm link YouTube vào hàng đợi..."
+                     class="flex-1 px-2.5 py-1.5 rounded-lg bg-black/60 border border-white/15 text-white focus:outline-none focus:border-sky-400" />
+              <button type="button" onclick="adminAddDirectToQueue()" class="px-3 py-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-black font-extrabold">
+                + Thêm Hàng Đợi
+              </button>
+            </div>
+            <div id="adminVideoQueueList" class="space-y-1.5 max-h-36 overflow-y-auto custom-scroll pt-1"></div>
+          </div>
+
+          <div class="bg-black/45 p-3.5 rounded-xl border border-white/10 space-y-2">
+            <div class="font-bold text-amber-300">4. Chữ Chạy Thông Báo Rạp</div>
+            <div class="flex gap-2">
+              <input id="adminMarqueeInput" type="text" placeholder="Nhập thông báo chạy trên rạp..."
+                     class="flex-1 px-3 py-2 rounded-xl bg-black/60 border border-white/15 text-white focus:outline-none focus:border-amber-400" />
+              <button type="button" onclick="adminUpdateMarquee()" class="px-3.5 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-black font-extrabold">
+                Cập Nhật
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Toast thông báo nổi -->
+    <div id="toastBanner" style="display: none;"
+         class="hud-interactive fixed top-24 right-4 z-50 max-w-xs px-4 py-2.5 rounded-2xl bg-[#1f1630]/95 border border-amber-400/50 text-xs font-bold text-amber-200 shadow-2xl">
+    </div>
+  </div>
+
+  <!-- Logic chính 3D, Firebase Realtime Database, WebRTC Voice + Echo, Kho Đồ & Cửa hàng -->
+  <script type="module">
+    import * as THREE from 'three';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+    import { CSS3DRenderer, CSS3DObject } from 'three/addons/renderers/CSS3DRenderer.js';
+    import { initializeApp } from 'firebase/app';
+    import {
+      getDatabase, ref, set, update, push, remove, onValue, onChildAdded, onDisconnect
+    } from 'firebase/database';
+
+    const firebaseConfig = {
+      apiKey: "AIzaSyAuLv_FUT4V5afO0FmpZMZNg-iAC-VD_Mw",
+      authDomain: "viewlive-4bc0c.firebaseapp.com",
+      databaseURL: "https://viewlive-4bc0c-default-rtdb.asia-southeast1.firebasedatabase.app",
+      projectId: "viewlive-4bc0c",
+      storageBucket: "viewlive-4bc0c.firebasestorage.app",
+      messagingSenderId: "835786867172",
+      appId: "1:835786867172:web:60d0d79a77b4b77ed9c7f1",
+      measurementId: "G-B961PT48LB"
+    };
+
+    let rtdb = null;
+    let dbConnected = false;
+    try {
+      const fbApp = initializeApp(firebaseConfig);
+      rtdb = getDatabase(fbApp);
+      dbConnected = true;
+    } catch (err) {
+      console.error('Lỗi khởi tạo Firebase:', err);
+    }
+
+    // 20 bộ trang phục chi tiết (Áo 300 Xu, Quần/Váy 300 Xu, Tóc 200 Xu)
+    const OUTFIT_CATALOG = [
+      { id: 'out_01', name: 'Hoàng Đế Bạch Kim', hairColor: '#f8fafc', hairStyle: 'spiky', shirtColor: '#f59e0b', shirtTrim: '#fef08a', shirtCut: 'cape_vest', pantsColor: '#1e293b', pantsCut: 'trousers', tag: 'Hoàng Gia' },
+      { id: 'out_02', name: 'Chiến Binh Rồng Đỏ', hairColor: '#dc2626', hairStyle: 'spiky', shirtColor: '#b91c1c', shirtTrim: '#facc15', shirtCut: 'armor', pantsColor: '#18181b', pantsCut: 'cargo', tag: 'Sử Thi' },
+      { id: 'out_03', name: 'Công Tử Băng Giá', hairColor: '#bae6fd', hairStyle: 'sidebangs', shirtColor: '#0284c7', shirtTrim: '#e0f2fe', shirtCut: 'coat', pantsColor: '#0f172a', pantsCut: 'trousers', tag: 'Băng Tuyết' },
+      { id: 'out_04', name: 'Cyberpunk Neon 2099', hairColor: '#22d3ee', hairStyle: 'mohawk', shirtColor: '#7e22ce', shirtTrim: '#22d3ee', shirtCut: 'hoodie', pantsColor: '#09090b', pantsCut: 'shorts', tag: 'Tương Lai' },
+      { id: 'out_05', name: 'Tiểu Thư Hoa Anh Đào', hairColor: '#f472b6', hairStyle: 'twin', shirtColor: '#fbcfe8', shirtTrim: '#ec4899', shirtCut: 'sailor', pantsColor: '#db2777', pantsCut: 'skirt', tag: 'Dễ Thương' },
+      { id: 'out_06', name: 'Bá Tước Ma Cà Rồng', hairColor: '#18181b', hairStyle: 'long', shirtColor: '#4c0519', shirtTrim: '#fb7185', shirtCut: 'coat', pantsColor: '#09090b', pantsCut: 'trousers', tag: 'Bóng Đêm' },
+      { id: 'out_07', name: 'Phi Hành Gia Vũ Trụ', hairColor: '#38bdf8', hairStyle: 'bun', shirtColor: '#f8fafc', shirtTrim: '#f97316', shirtCut: 'armor', pantsColor: '#e2e8f0', pantsCut: 'cargo', tag: 'Vũ Trụ' },
+      { id: 'out_08', name: 'Ninja Làng Lá', hairColor: '#facc15', hairStyle: 'spiky', shirtColor: '#ea580c', shirtTrim: '#18181b', shirtCut: 'hoodie', pantsColor: '#ea580c', pantsCut: 'cargo', tag: 'Nhẫn Giả' },
+      { id: 'out_09', name: 'Thần Rừng Ngọc Lục', hairColor: '#4ade80', hairStyle: 'ponytail', shirtColor: '#047857', shirtTrim: '#a7f3d0', shirtCut: 'kimono', pantsColor: '#064e3b', pantsCut: 'skirt', tag: 'Thiên Nhiên' },
+      { id: 'out_10', name: 'Tổng Tài Vest Đen', hairColor: '#27272a', hairStyle: 'sidebangs', shirtColor: '#18181b', shirtTrim: '#d4af37', shirtCut: 'coat', pantsColor: '#09090b', pantsCut: 'trousers', tag: 'Lịch Lãm' },
+      { id: 'out_11', name: 'Ngôi Sao K-Pop', hairColor: '#c084fc', hairStyle: 'twin', shirtColor: '#ec4899', shirtTrim: '#fde047', shirtCut: 'sailor', pantsColor: '#3b0764', pantsCut: 'skirt', tag: 'Idol' },
+      { id: 'out_12', name: 'Hải Tặc Vua Biển', hairColor: '#111827', hairStyle: 'spiky', shirtColor: '#e11d48', shirtTrim: '#facc15', shirtCut: 'sailor', pantsColor: '#1d4ed8', pantsCut: 'shorts', tag: 'Phiêu Lưu' },
+      { id: 'out_13', name: 'Pháp Sư Tinh Tú', hairColor: '#818cf8', hairStyle: 'long', shirtColor: '#312e81', shirtTrim: '#c7d2fe', shirtCut: 'kimono', pantsColor: '#1e1b4b', pantsCut: 'skirt', tag: 'Ma Thuật' },
+      { id: 'out_14', name: 'Tỷ Phú Dát Vàng', hairColor: '#fde047', hairStyle: 'ponytail', shirtColor: '#eab308', shirtTrim: '#ffffff', shirtCut: 'cape_vest', pantsColor: '#ca8a04', pantsCut: 'trousers', tag: 'Đại Gia' },
+      { id: 'out_15', name: 'Cảnh Sát Đặc Nhiệm', hairColor: '#1f2937', hairStyle: 'bun', shirtColor: '#1e3a8a', shirtTrim: '#60a5fa', shirtCut: 'armor', pantsColor: '#172554', pantsCut: 'cargo', tag: 'Đặc Nhiệm' },
+      { id: 'out_16', name: 'Học Viện Phép Thuật', hairColor: '#991b1b', hairStyle: 'twin', shirtColor: '#374151', shirtTrim: '#f59e0b', shirtCut: 'sailor', pantsColor: '#111827', pantsCut: 'skirt', tag: 'Học Đường' },
+      { id: 'out_17', name: 'Samurai Hoa Tuyết', hairColor: '#e2e8f0', hairStyle: 'ponytail', shirtColor: '#0f766e', shirtTrim: '#5eead4', shirtCut: 'kimono', pantsColor: '#134e4a', pantsCut: 'cargo', tag: 'Kiếm Sĩ' },
+      { id: 'out_18', name: 'Siêu Anh Hùng Lửa', hairColor: '#fb923c', hairStyle: 'mohawk', shirtColor: '#dc2626', shirtTrim: '#fde047', shirtCut: 'cape_vest', pantsColor: '#1d4ed8', pantsCut: 'shorts', tag: 'Anh Hùng' },
+      { id: 'out_19', name: 'Nữ Hoàng Bướm Đêm', hairColor: '#e879f9', hairStyle: 'long', shirtColor: '#581c87', shirtTrim: '#f0abfc', shirtCut: 'kimono', pantsColor: '#2e1065', pantsCut: 'skirt', tag: 'Huyền Bí' },
+      { id: 'out_20', name: 'Tuyển Thủ Vô Địch', hairColor: '#18181b', hairStyle: 'sidebangs', shirtColor: '#111111', shirtTrim: '#e11d48', shirtCut: 'hoodie', pantsColor: '#18181b', pantsCut: 'shorts', tag: 'Esports' }
+    ];
+
+    // 30 phụ kiện vui nhộn & xịn xò (50 Xu/món)
+    const ACCESSORY_CATALOG = [
+      { id: 'none', name: 'Không đeo', icon: '🚫', price: 0 },
+      { id: 'crown', name: 'Vương Miện Vàng', icon: '👑', price: 50 },
+      { id: 'bunny_ears', name: 'Tai Thỏ Hồng', icon: '🐰', price: 50 },
+      { id: 'angel_wings', name: 'Cánh Thiên Thần', icon: '🕊️', price: 50 },
+      { id: 'demon_wings', name: 'Cánh Ác Quỷ', icon: '🦇', price: 50 },
+      { id: 'halo', name: 'Hào Quang Thần', icon: '😇', price: 50 },
+      { id: 'pixel_glasses', name: 'Kính Mát Pixel', icon: '🕶️', price: 50 },
+      { id: 'astro_helmet', name: 'Mũ Phi Hành Gia', icon: '👨‍🚀', price: 50 },
+      { id: 'lightsaber', name: 'Kiếm Ánh Sáng', icon: '⚔️', price: 50 },
+      { id: 'thor_hammer', name: 'Búa Sấm Sét', icon: '🔨', price: 50 },
+      { id: 'magic_wand', name: 'Gậy Phép Thuật', icon: '🪄', price: 50 },
+      { id: 'jetpack', name: 'Ba Lô Tên Lửa', icon: '🚀', price: 50 },
+      { id: 'mini_dragon', name: 'Rồng Con Bay Theo', icon: '🐉', price: 50 },
+      { id: 'cape', name: 'Áo Choàng Siêu Nhân', icon: '🦸', price: 50 },
+      { id: 'antlers', name: 'Sừng Tuần Lộc', icon: '🦌', price: 50 },
+      { id: 'witch_hat', name: 'Mũ Phù Thủy', icon: '🧙', price: 50 },
+      { id: 'cat_ears', name: 'Tai Mèo Neon', icon: '🐱', price: 50 },
+      { id: 'headphones', name: 'Tai Nghe DJ', icon: '🎧', price: 50 },
+      { id: 'horns', name: 'Sừng Quỷ Đỏ', icon: '😈', price: 50 },
+      { id: 'flower_crown', name: 'Vòng Hoa Xuân', icon: '🌸', price: 50 },
+      { id: 'pirate_hat', name: 'Mũ Hải Tặc', icon: '🏴‍☠️', price: 50 },
+      { id: 'wizard_staff', name: 'Trượng Tinh Tú', icon: '✨', price: 50 },
+      { id: 'shield', name: 'Khiên Hiệp Sĩ', icon: '🛡️', price: 50 },
+      { id: 'fox_tail', name: 'Đuôi Cáo Bông', icon: '🦊', price: 50 },
+      { id: 'disco_ball', name: 'Quả Cầu Disco', icon: '🪩', price: 50 },
+      { id: 'star_pin', name: 'Ngôi Sao May Mắn', icon: '⭐', price: 50 },
+      { id: 'heart_aura', name: 'Vòng Tim Ngọt Ngào', icon: '💖', price: 50 },
+      { id: 'ninja_band', name: 'Băng Trán Nhẫn Giả', icon: '🌀', price: 50 },
+      { id: 'alien_antennae', name: 'Râu Người Ngoài Hành Tinh', icon: '👽', price: 50 },
+      { id: 'party_hat', name: 'Mũ Sinh Nhật Vui Nhộn', icon: '🎉', price: 50 }
+    ];
+
+    function generateShortId() {
+      const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+      let out = '';
+      for (let i = 0; i < 4; i++) out += chars[Math.floor(Math.random() * chars.length)];
+      return out;
+    }
+
+    const appState = {
+      roomId: 'room_01',
+      entered: false,
+      isAdmin: false,
+      shopCategory: 'shirt',
+      lockerTab: 'hair',
+      seatScreenPriority: false,
+      selectedPeer: null,
+      pendingKissRequest: null,
+      profile: {
+        uid: 'usr_' + Math.random().toString(36).slice(2, 10),
+        shortId: generateShortId(),
+        name: 'Khán Giả ' + generateShortId(),
+        seatId: 'C05',
+        seated: true,
+        freeX: null,
+        freeZ: null,
+        yaw: Math.PI,
+        coins: 1500,
+        ownedItems: ['hair_out_01', 'shirt_out_01', 'pants_out_01', 'none'],
+        hairColor: '#f8fafc',
+        hairStyle: 'spiky',
+        skinColor: '#ffdfb8',
+        shirtColor: '#f59e0b',
+        shirtTrim: '#fef08a',
+        shirtCut: 'cape_vest',
+        pantsColor: '#1e293b',
+        pantsCut: 'trousers',
+        accessory: 'none',
+        action: 'idle',
+        danceStyle: 'pop',
+        danceStyleSwitches: 0,
+        actionTargetUid: '',
+        actionEndsAt: 0,
+        stunnedUntil: 0,
+        caged: false,
+        whipFlashUntil: 0,
+        speaking: false,
+        karaokeEcho: false,
+        bubbleText: '',
+        bubbleExpires: 0
+      },
+      usersInRoom: {},
+      videoQueue: [],
+      mediaState: {
+        videoId: '',
+        directVideoUrl: '',
+        title: 'Rạp Đang Chờ • ADMIN Chưa Mở Phim',
+        isPlaying: false,
+        seekSeconds: 0,
+        lightsOff: false,
+        updatedAt: Date.now(),
+        marquee: 'Chào mừng đến Rạp Chiếu Phim 3D! Click thẳng vào ghế bất kỳ từ mọi vị trí để ngồi, bấm "Ưu Tiên Xem Màn Hình" khi ngồi, dùng WASD đi lại hoặc nhấn F hát Karaoke Echo • Vào Kho Đồ & Shop 1,500 Xu mua 20 bộ đồ & 30 phụ kiện!'
+      },
+      voice: {
+        active: false,
+        muted: true,
+        adminMuted: false,
+        rawMicStream: null,
+        localStream: null,
+        peers: {},
+        remoteAudios: {},
+        userVolumes: {},
+        screenVolume: 80,
+        screenMuted: false
+      }
+    };
+
+    const seenChatIds = new Set();
+
+    function escapeText(str) {
+      return String(str || '').replace(/[&<>"']/g, (m) => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+      }[m]));
+    }
+
+    let toastTimer = null;
+    function showToast(msg) {
+      const el = document.getElementById('toastBanner');
+      if (!el) return;
+      el.textContent = msg;
+      el.style.display = 'block';
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => { el.style.display = 'none'; }, 3200);
+    }
+
+    function updateCoinDisplays() {
+      const formatted = Number(appState.profile.coins || 0).toLocaleString('vi-VN');
+      const hCoin = document.getElementById('headerCoinBalance');
+      const sCoin = document.getElementById('shopCoinBalance');
+      if (hCoin) hCoin.textContent = formatted;
+      if (sCoin) sCoin.textContent = formatted;
+    }
+
+    function refreshSeatedHudBar() {
+      const bar = document.getElementById('seatedScreenPriorityBar');
+      const badge = document.getElementById('seatedSeatBadge');
+      const btn = document.getElementById('priorityScreenBtn');
+      if (!bar) return;
+      const isSeatedNow = Boolean(appState.profile.seated && !appState.profile.caged && appState.profile.action !== 'stage_dance');
+      bar.style.display = isSeatedNow ? 'flex' : 'none';
+      if (badge) badge.textContent = `💺 Ghế ${appState.profile.seatId || 'C05'}`;
+      if (btn) {
+        btn.textContent = appState.seatScreenPriority ? '✓ Đang Ưu Tiên Màn Hình' : '🎬 Ưu Tiên Xem Màn Hình';
+        btn.className = appState.seatScreenPriority
+          ? 'px-3 py-1.5 rounded-xl bg-emerald-400 text-black text-xs font-extrabold transition'
+          : 'px-3 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-black text-xs font-extrabold transition';
+      }
+    }
+
+    window.toggleSeatScreenPriority = function() {
+      if (!appState.profile.seated) {
+        showToast('Hãy nhấn vào một chiếc ghế bất kỳ để ngồi trước đã!');
+        return;
+      }
+      appState.seatScreenPriority = !appState.seatScreenPriority;
+      refreshSeatedHudBar();
+      showToast(appState.seatScreenPriority
+        ? '🎬 Đã bật chế độ ưu tiên xem màn hình rạp!'
+        : 'Đã tắt ưu tiên màn hình, quay về góc nhìn thường.');
+    };
+
+    window.standUpFromSeat = async function() {
+      appState.seatScreenPriority = false;
+      appState.profile.seated = false;
+      const myNode = character3DMeshes[appState.profile.uid];
+      const curPos = myNode ? myNode.root.position : (seatWorldCoords[appState.profile.seatId] || new THREE.Vector3(0, 0.02, 1.5));
+      const resolved = resolveWalkablePosition(curPos.x, curPos.z + 0.55);
+      appState.profile.freeX = resolved.x;
+      appState.profile.freeZ = resolved.z;
+      refreshSeatedHudBar();
+      await publishPresenceToRTDB();
+      showToast('🚶 Bạn đã đứng dậy (dùng WASD để đi lại hoặc nhấn vào ghế bất kỳ để ngồi).');
+    };
+
+    // Parse ID YouTube từ nhiều dạng link hoặc ID 11 ký tự
+    function parseYouTubeId(input) {
+      const raw = String(input || '').trim();
+      if (!raw) return '';
+      if (/^[A-Za-z0-9_-]{11}$/.test(raw)) return raw;
+      try {
+        const u = new URL(raw.startsWith('http') ? raw : 'https://' + raw);
+        if (u.hostname.includes('youtu.be')) {
+          const id = u.pathname.replace('/', '').split('/')[0];
+          if (/^[A-Za-z0-9_-]{11}$/.test(id)) return id;
+        }
+        const vParam = u.searchParams.get('v');
+        if (vParam && /^[A-Za-z0-9_-]{11}$/.test(vParam)) return vParam;
+        const parts = u.pathname.split('/').filter(Boolean);
+        const idx = parts.findIndex((p) => ['embed', 'shorts', 'live', 'v'].includes(p));
+        if (idx >= 0 && parts[idx + 1] && /^[A-Za-z0-9_-]{11}$/.test(parts[idx + 1])) {
+          return parts[idx + 1];
+        }
+      } catch (_) {}
+      const match = raw.match(/(?:v=|\/)([A-Za-z0-9_-]{11})(?:[?&/]|$)/);
+      return match ? match[1] : '';
+    }
+
+    function parseDirectVideoUrl(input) {
+      const raw = String(input || '').trim();
+      if (!raw) return '';
+      try {
+        const u = new URL(raw.startsWith('http') ? raw : 'https://' + raw);
+        if (/\.(mp4|webm|ogg)(\?|#|$)/i.test(u.pathname)) {
+          return u.toString();
+        }
+      } catch (_) {}
+      return '';
+    }
+
+    function hasValidHttpOrigin() {
+      try {
+        const proto = window.location?.protocol || '';
+        const origin = window.location?.origin || '';
+        return (proto === 'http:' || proto === 'https:') && /^https?:\/\//i.test(origin);
+      } catch (_) {
+        return false;
+      }
+    }
+
+    function isRunningInSandboxedOrEmbeddedFrame() {
+      try {
+        if (!hasValidHttpOrigin()) return true;
+        return window.self !== window.top;
+      } catch (_) {
+        return true;
+      }
+    }
+
+    function buildYouTubeNoCookieEmbedUrl(videoId, startSec = 0, autoPlay = true) {
+      const cleanId = encodeURIComponent(videoId);
+      const effectiveMute = (appState.voice.screenMuted || Number(appState.voice.screenVolume) === 0) ? '1' : '0';
+      const params = new URLSearchParams({
+        enablejsapi: '1',
+        playsinline: '1',
+        rel: '0',
+        iv_load_policy: '3',
+        modestbranding: '1',
+        disablekb: '1',
+        cc_load_policy: '0',
+        mute: effectiveMute,
+        autoplay: autoPlay ? '1' : '0',
+        start: String(Math.max(0, Math.floor(Number(startSec) || 0)))
+      });
+      if (hasValidHttpOrigin()) {
+        params.set('origin', window.location.origin);
+      }
+      return `https://www.youtube-nocookie.com/embed/${cleanId}?${params.toString()}`;
+    }
+
+    function applyPersonalScreenVolume() {
+      const volPct = appState.voice.screenMuted ? 0 : Math.max(0, Math.min(100, Number(appState.voice.screenVolume ?? 80)));
+      const label = document.getElementById('personalScreenVolumeLabel');
+      const icon = document.getElementById('screenVolIcon');
+      const slider = document.getElementById('personalScreenVolumeSlider');
+      if (label) label.textContent = `${volPct}%`;
+      if (slider && Number(slider.value) !== volPct && !appState.voice.screenMuted) {
+        slider.value = String(volPct);
+      }
+      if (icon) icon.textContent = volPct === 0 ? '🎬🔇' : (volPct < 50 ? '🎬🔉' : '🎬🔊');
+
+      const mp4El = document.getElementById('fallbackMp4Player');
+      if (mp4El) {
+        mp4El.volume = volPct / 100;
+        mp4El.muted = volPct === 0;
+      }
+
+      const iframe = document.querySelector('#ytPlayerHost iframe');
+      if (iframe && iframe.contentWindow) {
+        try {
+          if (volPct === 0) {
+            iframe.contentWindow.postMessage(JSON.stringify({ event: 'command', func: 'mute', args: [] }), '*');
+          } else {
+            iframe.contentWindow.postMessage(JSON.stringify({ event: 'command', func: 'unMute', args: [] }), '*');
+            iframe.contentWindow.postMessage(JSON.stringify({ event: 'command', func: 'setVolume', args: [volPct] }), '*');
+          }
+        } catch (_) {}
+      }
+    }
+
+    window.onPersonalScreenVolumeChange = function(val) {
+      const pct = Math.max(0, Math.min(100, Number(val)));
+      appState.voice.screenVolume = pct;
+      if (pct > 0) appState.voice.screenMuted = false;
+      applyPersonalScreenVolume();
+    };
+
+    window.togglePersonalScreenMute = function() {
+      if (appState.voice.screenMuted || Number(appState.voice.screenVolume) === 0) {
+        appState.voice.screenMuted = false;
+        if (Number(appState.voice.screenVolume) === 0) appState.voice.screenVolume = 80;
+      } else {
+        appState.voice.screenMuted = true;
+      }
+      applyPersonalScreenVolume();
+    };
+
+    // Tính đúng số giây phim thực tế của rạp khi người mới vào
+    function computeLivePlaybackSeconds(media) {
+      const baseSec = Math.max(0, Number(media?.seekSeconds) || 0);
+      if (!media?.isPlaying) return Math.floor(baseSec);
+      const updatedAtMs = Number(media?.updatedAt) || Date.now();
+      const elapsedSec = Math.max(0, (Date.now() - updatedAtMs) / 1000);
+      return Math.floor(baseSec + elapsedSec);
+    }
+
+    let currentRenderedVideoId = '';
+    let currentRenderedDirectUrl = '';
+    let currentRenderedAutoPlay = null;
+
+    function syncYouTubePlayerToMedia(media) {
+      if (!media) return;
+      const host = document.getElementById('ytPlayerHost');
+      const directMp4El = document.getElementById('fallbackMp4Player');
+      const titleEl = document.getElementById('headerNowPlayingText');
+      const statusBadge = document.getElementById('adminPlaybackStatusBadge');
+      if (!host) return;
+
+      const directUrl = media.directVideoUrl || parseDirectVideoUrl(media.videoId || '');
+      const videoId = directUrl ? '' : parseYouTubeId(media.videoId || '');
+
+      const lockShield = document.getElementById('viewerPlaybackLockShield');
+      if (lockShield) {
+        lockShield.classList.toggle('active', !appState.isAdmin);
+      }
+
+      const css3dWrapper = document.getElementById('theaterScreenCss3dWrapper');
+      if (css3dWrapper) {
+        css3dWrapper.style.pointerEvents = 'none';
+      }
+
+      const webglContainer = document.getElementById('webglCanvasContainer');
+      if (webglContainer) {
+        webglContainer.style.pointerEvents = 'auto';
+      }
+
+      if (!videoId && !directUrl) {
+        currentRenderedVideoId = '';
+        currentRenderedDirectUrl = '';
+        currentRenderedAutoPlay = false;
+        host.innerHTML = '';
+        if (directMp4El) {
+          directMp4El.pause();
+          directMp4El.removeAttribute('src');
+          directMp4El.classList.add('hidden');
+        }
+        if (titleEl) titleEl.textContent = media.title || 'Rạp Đang Chờ • ADMIN Chưa Mở Phim';
+        if (statusBadge) statusBadge.textContent = '⏸ CHỜ ADMIN MỞ PHIM';
+        return;
+      }
+
+      const watchLink = document.getElementById('directYouTubeWatchLink');
+      if (watchLink) {
+        watchLink.href = directUrl
+          ? directUrl
+          : `https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`;
+      }
+
+      const fallbackBar = document.getElementById('ytEmbedFallbackBar');
+      if (fallbackBar) {
+        fallbackBar.classList.toggle('visible', !directUrl && isRunningInSandboxedOrEmbeddedFrame());
+      }
+
+      const liveSec = computeLivePlaybackSeconds(media);
+      const shouldPlay = Boolean(media.isPlaying);
+
+      if (titleEl) titleEl.textContent = media.title || 'Đang phát phim';
+
+      if (statusBadge) {
+        const mins = Math.floor(liveSec / 60);
+        const secs = String(liveSec % 60).padStart(2, '0');
+        statusBadge.textContent = shouldPlay
+          ? `🎬 ĐANG CHIẾU (${mins}:${secs})`
+          : `⏸ TẠM DỪNG (${mins}:${secs})`;
+      }
+
+      const needsRebuild = (currentRenderedVideoId !== videoId)
+        || (currentRenderedDirectUrl !== directUrl)
+        || (currentRenderedAutoPlay !== shouldPlay);
+      if (!needsRebuild) {
+        applyPersonalScreenVolume();
+        return;
+      }
+
+      currentRenderedVideoId = videoId;
+      currentRenderedDirectUrl = directUrl;
+      currentRenderedAutoPlay = shouldPlay;
+
+      if (directUrl && directMp4El) {
+        host.innerHTML = '';
+        host.classList.add('hidden');
+        directMp4El.classList.remove('hidden');
+        directMp4El.controls = Boolean(appState.isAdmin);
+        if (directMp4El.src !== directUrl) {
+          directMp4El.src = directUrl;
+        }
+        try {
+          directMp4El.currentTime = liveSec;
+        } catch (_) {}
+        applyPersonalScreenVolume();
+        if (shouldPlay) {
+          directMp4El.play().catch(() => {});
+        } else {
+          directMp4El.pause();
+        }
+        return;
+      }
+
+      if (directMp4El) {
+        directMp4El.pause();
+        directMp4El.classList.add('hidden');
+      }
+      host.classList.remove('hidden');
+
+      const src = buildYouTubeNoCookieEmbedUrl(videoId, liveSec, shouldPlay);
+      host.innerHTML = '';
+      const iframe = document.createElement('iframe');
+      iframe.src = src;
+      iframe.className = 'w-full h-full border-0';
+      iframe.setAttribute('referrerpolicy', 'strict-origin-when-cross-origin');
+      iframe.setAttribute('allow', 'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share');
+      iframe.setAttribute('allowfullscreen', '');
+      iframe.addEventListener('load', () => {
+        setTimeout(() => applyPersonalScreenVolume(), 350);
+      });
+      host.appendChild(iframe);
+      applyPersonalScreenVolume();
+    }
+
+    window.openCurrentPageInTopTab = function() {
+      try {
+        window.open(window.location.href, '_blank', 'noopener,noreferrer');
+      } catch (_) {}
+    };
+
+    // Khởi tạo Scene Three.js + CSS3DRenderer
+    const scene = new THREE.Scene();
+    scene.fog = new THREE.FogExp2(0x0c0914, 0.022);
+
+    const camera = new THREE.PerspectiveCamera(55, window.innerWidth / window.innerHeight, 0.1, 160);
+    camera.position.set(0, 4.6, 5.2);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
+    renderer.setClearColor(0x0c0914, 0);
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    document.getElementById('webglCanvasContainer').appendChild(renderer.domElement);
+
+    const css3dRenderer = new CSS3DRenderer();
+    css3dRenderer.setSize(window.innerWidth, window.innerHeight);
+    document.getElementById('css3dOverlayContainer').appendChild(css3dRenderer.domElement);
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.target.set(0, 1.5, 0.5);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.07;
+    controls.enablePan = false;
+    controls.maxPolarAngle = Math.PI * 0.485;
+    controls.minPolarAngle = Math.PI * 0.14;
+    controls.minDistance = 2.4;
+    controls.maxDistance = 16.5;
+    controls.update();
+
+    // Ánh sáng rạp chiếu phim
+    const ambientLight = new THREE.AmbientLight(0xd8b4fe, 0.85);
+    scene.add(ambientLight);
+
+    const hemiLight = new THREE.HemisphereLight(0xfde68a, 0x1e1b4b, 0.7);
+    scene.add(hemiLight);
+
+    const screenGlowLight = new THREE.PointLight(0x93c5fd, 2.2, 26);
+    screenGlowLight.position.set(0, 3.6, -7.2);
+    scene.add(screenGlowLight);
+
+    const stageSpotLight = new THREE.SpotLight(0xf472b6, 2.5, 22, Math.PI * 0.35, 0.5);
+    stageSpotLight.position.set(0, 8.2, -8.2);
+    stageSpotLight.target.position.set(0, 0.5, -8.5);
+    scene.add(stageSpotLight);
+    scene.add(stageSpotLight.target);
+
+    // Hình học & vật liệu dùng chung
+    const SHARED_GEO = {
+      head: new THREE.SphereGeometry(0.28, 18, 16),
+      hairCap: new THREE.SphereGeometry(0.305, 18, 14, 0, Math.PI * 2, 0, Math.PI * 0.62),
+      torso: new THREE.BoxGeometry(0.56, 0.62, 0.34),
+      collar: new THREE.BoxGeometry(0.42, 0.08, 0.36),
+      stripe: new THREE.BoxGeometry(0.57, 0.09, 0.35),
+      arm: new THREE.BoxGeometry(0.16, 0.48, 0.16),
+      hand: new THREE.SphereGeometry(0.095, 12, 10),
+      shoe: new THREE.BoxGeometry(0.2, 0.12, 0.28),
+      eyeWhite: new THREE.SphereGeometry(0.055, 10, 10),
+      pupil: new THREE.SphereGeometry(0.032, 10, 10)
+    };
+
+    const SHARED_MAT = {
+      shoe: new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.45 }),
+      hand: new THREE.MeshStandardMaterial({ color: 0xffdfb8, roughness: 0.5 }),
+      eyeWhite: new THREE.MeshBasicMaterial({ color: 0xffffff }),
+      pupil: new THREE.MeshBasicMaterial({ color: 0x0f172a }),
+      gold: new THREE.MeshStandardMaterial({ color: 0xfacc15, metalness: 0.75, roughness: 0.25 }),
+      velvetRed: new THREE.MeshStandardMaterial({ color: 0x9f1239, roughness: 0.75 }),
+      seatFrame: new THREE.MeshStandardMaterial({ color: 0x1f162e, roughness: 0.6 }),
+      cageBar: new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.85, roughness: 0.2 })
+    };
+
+    // Sàn rạp & Bậc thang
+    const floorMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(26, 24),
+      new THREE.MeshStandardMaterial({ color: 0x161124, roughness: 0.8 })
+    );
+    floorMesh.rotation.x = -Math.PI / 2;
+    floorMesh.receiveShadow = true;
+    scene.add(floorMesh);
+
+    // Sân khấu chính phía trước màn hình
+    const stageMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(11.6, 0.5, 3.2),
+      new THREE.MeshStandardMaterial({ color: 0x261738, roughness: 0.5 })
+    );
+    stageMesh.position.set(0, 0.25, -8.3);
+    stageMesh.receiveShadow = true;
+    scene.add(stageMesh);
+
+    // Thảm nhảy 5 slot trên sân khấu
+    const dancePad = new THREE.Mesh(
+      new THREE.BoxGeometry(6.8, 0.04, 1.5),
+      new THREE.MeshStandardMaterial({ color: 0xbe185d, emissive: 0x831843, emissiveIntensity: 0.6 })
+    );
+    dancePad.position.set(0, 0.51, -7.25);
+    scene.add(dancePad);
+
+    // Micro Karaoke Echo trên sân khấu
+    const STAGE_MIC_POS = new THREE.Vector3(2.95, 0.5, -8.35);
+    const stageMicGroup = new THREE.Group();
+    stageMicGroup.position.copy(STAGE_MIC_POS);
+    const micBase = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.22, 0.05, 14), SHARED_MAT.gold);
+    micBase.position.y = 0.025;
+    stageMicGroup.add(micBase);
+    scene.add(stageMicGroup);
+
+    // Khung màn hình rạp 3D & CSS3DObject
+    const SCREEN_POS = new THREE.Vector3(0, 4.1, -9.85);
+    const screenFrameMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(10.6, 5.95, 0.22),
+      new THREE.MeshStandardMaterial({ color: 0x181224, metalness: 0.5, roughness: 0.35 })
+    );
+    screenFrameMesh.position.copy(SCREEN_POS);
+    scene.add(screenFrameMesh);
+
+    const screenCutoutMat = new THREE.MeshBasicMaterial({
+      color: 0x000000,
+      opacity: 0,
+      transparent: true,
+      blending: THREE.NoBlending,
+      depthWrite: true,
+      depthTest: true
+    });
+    const screenCutoutPlane = new THREE.Mesh(new THREE.PlaneGeometry(10.2, 5.65), screenCutoutMat);
+    screenCutoutPlane.position.set(SCREEN_POS.x, SCREEN_POS.y, SCREEN_POS.z + 0.13);
+    scene.add(screenCutoutPlane);
+
+    const screenCssObj = new CSS3DObject(document.getElementById('theaterScreenCss3dWrapper'));
+    screenCssObj.position.set(SCREEN_POS.x, SCREEN_POS.y, SCREEN_POS.z + 0.14);
+    screenCssObj.scale.set(10.2 / 1280, 5.65 / 720, 1);
+    scene.add(screenCssObj);
+
+    const css3dWrapperEl = document.getElementById('theaterScreenCss3dWrapper');
+    function updateScreenCss3dOccluderMask() {
+      if (!css3dWrapperEl) return;
+      css3dWrapperEl.style.clipPath = 'none';
+    }
+
+    // Lồng giam sắt 3D bên trái sân khấu + ADMIN đứng kế bên quất roi
+    const DOG_CAGE_POS = new THREE.Vector3(-8.2, 0.1, -7.8);
+    const JAILER_STAND_POS = new THREE.Vector3(-6.45, 0.1, -7.55);
+
+    const cageGroup = new THREE.Group();
+    cageGroup.position.copy(DOG_CAGE_POS);
+    const cageFloor = new THREE.Mesh(new THREE.BoxGeometry(1.76, 0.1, 1.76), SHARED_MAT.seatFrame);
+    cageFloor.position.y = 0.05;
+    cageGroup.add(cageFloor);
+    const cageRoof = new THREE.Mesh(new THREE.BoxGeometry(1.82, 0.1, 1.82), SHARED_MAT.cageBar);
+    cageRoof.position.y = 1.9;
+    cageGroup.add(cageRoof);
+    const barGeo = new THREE.CylinderGeometry(0.028, 0.028, 1.86, 8);
+    for (let i = -3; i <= 3; i++) {
+      const offset = (i / 3) * 0.8;
+      const frontBar = new THREE.Mesh(barGeo, SHARED_MAT.cageBar);
+      frontBar.position.set(offset, 0.96, 0.84);
+      const backBar = new THREE.Mesh(barGeo, SHARED_MAT.cageBar);
+      backBar.position.set(offset, 0.96, -0.84);
+      const leftBar = new THREE.Mesh(barGeo, SHARED_MAT.cageBar);
+      leftBar.position.set(-0.84, 0.96, offset);
+      const rightBar = new THREE.Mesh(barGeo, SHARED_MAT.cageBar);
+      rightBar.position.set(0.84, 0.96, offset);
+      cageGroup.add(frontBar, backBar, leftBar, rightBar);
+    }
+    const cageSignCanvas = document.createElement('canvas');
+    cageSignCanvas.width = 256;
+    cageSignCanvas.height = 64;
+    const csCtx = cageSignCanvas.getContext('2d');
+    csCtx.fillStyle = 'rgba(127, 29, 29, 0.92)';
+    csCtx.fillRect(0, 0, 256, 64);
+    csCtx.strokeStyle = '#facc15';
+    csCtx.lineWidth = 4;
+    csCtx.strokeRect(4, 4, 248, 56);
+    csCtx.fillStyle = '#fef08a';
+    csCtx.font = 'bold 24px "Be Vietnam Pro", sans-serif';
+    csCtx.textAlign = 'center';
+    csCtx.textBaseline = 'middle';
+    csCtx.fillText('🔒 LỒNG GIAM', 128, 33);
+    const cageSignSprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(cageSignCanvas), transparent: true }));
+    cageSignSprite.scale.set(1.5, 0.38, 1);
+    cageSignSprite.position.set(0, 2.25, 0);
+    cageGroup.add(cageSignSprite);
+    scene.add(cageGroup);
+
+    // Trạm Bình Oxy 3D bên phải sân khấu
+    const OXYGEN_STATION_POS = new THREE.Vector3(8.2, 0.1, -5.0);
+    const oxygenStationGroup = new THREE.Group();
+    oxygenStationGroup.position.copy(OXYGEN_STATION_POS);
+
+    const oxyStand = new THREE.Mesh(
+      new THREE.BoxGeometry(1.3, 0.12, 1.3),
+      new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.5 })
+    );
+    oxyStand.position.y = 0.06;
+    oxygenStationGroup.add(oxyStand);
+
+    const oxyTankMat = new THREE.MeshStandardMaterial({
+      color: 0x06b6d4,
+      emissive: 0x0891b2,
+      emissiveIntensity: 0.35,
+      metalness: 0.45,
+      roughness: 0.25
+    });
+    const oxyCapMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.7, roughness: 0.25 });
+
+    [-0.26, 0.26].forEach((xOff, idx) => {
+      const tankBody = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.18, 1.15, 16), oxyTankMat);
+      tankBody.position.set(xOff, 0.68, idx === 0 ? -0.08 : 0.1);
+      tankBody.rotation.z = idx === 0 ? 0.06 : -0.06;
+      const tankCap = new THREE.Mesh(new THREE.SphereGeometry(0.18, 14, 10), oxyCapMat);
+      tankCap.position.set(xOff + (idx === 0 ? -0.03 : 0.03), 1.26, idx === 0 ? -0.08 : 0.1);
+      const valve = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.14, 10), SHARED_MAT.gold);
+      valve.position.set(xOff + (idx === 0 ? -0.04 : 0.04), 1.44, idx === 0 ? -0.08 : 0.1);
+      oxygenStationGroup.add(tankBody, tankCap, valve);
+    });
+
+    const oxySignCanvas = document.createElement('canvas');
+    oxySignCanvas.width = 256;
+    oxySignCanvas.height = 64;
+    const oxCtx = oxySignCanvas.getContext('2d');
+    oxCtx.fillStyle = 'rgba(8, 47, 73, 0.92)';
+    oxCtx.fillRect(0, 0, 256, 64);
+    oxCtx.strokeStyle = '#38bdf8';
+    oxCtx.lineWidth = 4;
+    oxCtx.strokeRect(4, 4, 248, 56);
+    oxCtx.fillStyle = '#e0f2fe';
+    oxCtx.font = 'bold 23px "Be Vietnam Pro", sans-serif';
+    oxCtx.textAlign = 'center';
+    oxCtx.textBaseline = 'middle';
+    oxCtx.fillText('🤿 BÌNH OXY', 128, 33);
+    const oxySignSprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(oxySignCanvas), transparent: true }));
+    oxySignSprite.scale.set(1.5, 0.38, 1);
+    oxySignSprite.position.set(0, 1.82, 0);
+    oxygenStationGroup.add(oxySignSprite);
+    scene.add(oxygenStationGroup);
+
+    // Nhân vật ADMIN Quản Ngục cầm roi đứng sát chuồng quất roi khi có người bị nhốt
+    const jailerGroup = new THREE.Group();
+    jailerGroup.position.copy(JAILER_STAND_POS);
+    jailerGroup.rotation.y = Math.PI * 0.65;
+    jailerGroup.visible = false;
+
+    const jailerTorso = new THREE.Mesh(SHARED_GEO.torso, new THREE.MeshStandardMaterial({ color: 0xb91c1c, roughness: 0.45 }));
+    jailerTorso.position.y = 0.68;
+    jailerGroup.add(jailerTorso);
+
+    const jailerHead = new THREE.Mesh(SHARED_GEO.head, SHARED_MAT.hand);
+    jailerHead.position.y = 1.24;
+    jailerGroup.add(jailerHead);
+
+    const jailerCrown = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.22, 0.16, 8), SHARED_MAT.gold);
+    jailerCrown.position.y = 1.56;
+    jailerGroup.add(jailerCrown);
+
+    const jailerRightArm = new THREE.Group();
+    jailerRightArm.position.set(0.38, 0.92, 0);
+    jailerGroup.add(jailerRightArm);
+
+    const jailerArmMesh = new THREE.Mesh(SHARED_GEO.arm, new THREE.MeshStandardMaterial({ color: 0xb91c1c }));
+    jailerArmMesh.position.y = -0.22;
+    jailerRightArm.add(jailerArmMesh);
+
+    const whipRope = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.015, 0.006, 1.35, 8),
+      new THREE.MeshStandardMaterial({ color: 0xfacc15, emissive: 0xca8a04, emissiveIntensity: 0.3 })
+    );
+    whipRope.position.set(0, -0.45, 0.55);
+    whipRope.rotation.x = Math.PI * 0.42;
+    jailerRightArm.add(whipRope);
+    scene.add(jailerGroup);
+
+    // Ghế ngồi khán phòng 5 hàng x 10 ghế
+    const SEAT_ROWS = ['A', 'B', 'C', 'D', 'E'];
+    const SEAT_COLS = 10;
+    const seatWorldCoords = {};
+    const clickableTargets = [];
+    const character3DMeshes = {};
+
+    const STAGE_DANCE_SLOTS = [
+      new THREE.Vector3(-2.4, 0.52, -7.25),
+      new THREE.Vector3(-1.2, 0.52, -7.25),
+      new THREE.Vector3(0.0, 0.52, -7.25),
+      new THREE.Vector3(1.2, 0.52, -7.25),
+      new THREE.Vector3(2.4, 0.52, -7.25)
+    ];
+
+    const STAGE_BOUNDS = { minX: -5.8, maxX: 5.8, minZ: -9.9, maxZ: -6.7, topY: 0.5 };
+    const THEATER_BOUNDS = { minX: -10.4, maxX: 10.4, minZ: -9.3, maxZ: 8.6 };
+
+    function getFloorHeight(x, z) {
+      if (x >= STAGE_BOUNDS.minX && x <= STAGE_BOUNDS.maxX && z >= STAGE_BOUNDS.minZ && z <= STAGE_BOUNDS.maxZ) {
+        return STAGE_BOUNDS.topY;
+      }
+      for (let rIdx = SEAT_ROWS.length - 1; rIdx >= 0; rIdx--) {
+        const tierCenterZ = -4.2 + rIdx * 2.15;
+        if (z >= tierCenterZ - 1.025 && z <= tierCenterZ + 1.025) {
+          return (rIdx + 1) * 0.28;
+        }
+      }
+      return 0;
+    }
+
+    function resolveWalkablePosition(x, z, radius = 0.36) {
+      let cx = Math.max(THEATER_BOUNDS.minX, Math.min(THEATER_BOUNDS.maxX, x));
+      let cz = Math.max(THEATER_BOUNDS.minZ, Math.min(THEATER_BOUNDS.maxZ, z));
+
+      const sMinX = STAGE_BOUNDS.minX - radius;
+      const sMaxX = STAGE_BOUNDS.maxX + radius;
+      const sMinZ = STAGE_BOUNDS.minZ - radius;
+      const sMaxZ = STAGE_BOUNDS.maxZ + radius;
+
+      if (cx > sMinX && cx < sMaxX && cz > sMinZ && cz < sMaxZ) {
+        const penLeft = Math.abs(cx - sMinX);
+        const penRight = Math.abs(sMaxX - cx);
+        const penTop = Math.abs(cz - sMinZ);
+        const penBottom = Math.abs(sMaxZ - cz);
+        const minPen = Math.min(penLeft, penRight, penTop, penBottom);
+        if (minPen === penLeft) cx = sMinX;
+        else if (minPen === penRight) cx = sMaxX;
+        else if (minPen === penTop) cz = sMinZ;
+        else cz = sMaxZ;
+      }
+
+      return { x: cx, z: cz, groundY: getFloorHeight(cx, cz) };
+    }
+
+    SEAT_ROWS.forEach((rowLabel, rIdx) => {
+      const tierY = (rIdx + 1) * 0.28;
+      const zPos = -4.2 + rIdx * 2.15;
+
+      const stepMesh = new THREE.Mesh(
+        new THREE.BoxGeometry(16.5, tierY, 2.05),
+        new THREE.MeshStandardMaterial({ color: 0x1c152b, roughness: 0.75 })
+      );
+      stepMesh.position.set(0, tierY / 2, zPos);
+      stepMesh.receiveShadow = true;
+      scene.add(stepMesh);
+
+      for (let cIdx = 0; cIdx < SEAT_COLS; cIdx++) {
+        const seatCode = `${rowLabel}${String(cIdx + 1).padStart(2, '0')}`;
+        const aisleGap = cIdx >= 5 ? 0.9 : 0;
+        const xPos = -5.8 + cIdx * 1.18 + aisleGap;
+
+        const seatGroup = new THREE.Group();
+        seatGroup.position.set(xPos, tierY, zPos);
+
+        const cushion = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.16, 0.72), SHARED_MAT.velvetRed);
+        cushion.position.y = 0.44;
+        seatGroup.add(cushion);
+
+        const backrest = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.68, 0.14), SHARED_MAT.velvetRed);
+        backrest.position.set(0, 0.82, 0.3);
+        seatGroup.add(backrest);
+
+        const base = new THREE.Mesh(new THREE.BoxGeometry(0.66, 0.38, 0.64), SHARED_MAT.seatFrame);
+        base.position.y = 0.19;
+        seatGroup.add(base);
+
+        [cushion, backrest, base].forEach((part) => {
+          part.userData = { seatId: seatCode };
+          clickableTargets.push(part);
+        });
+
+        scene.add(seatGroup);
+        seatWorldCoords[seatCode] = new THREE.Vector3(xPos, tierY + 0.02, zPos);
+
+        const sel = document.getElementById('profileSeatSelect');
+        if (sel) {
+          const opt = document.createElement('option');
+          opt.value = seatCode;
+          opt.textContent = `Ghế ${seatCode}`;
+          sel.appendChild(opt);
+        }
+      }
+    });
+
+    async function sitOnSeatByClick(seatCode) {
+      if (!seatWorldCoords[seatCode]) return;
+      if (appState.profile.caged) {
+        showToast('🐕 Đang bị nhốt trong chuồng chó không thể ngồi ghế!');
+        return;
+      }
+      if (appState.profile.stunnedUntil && appState.profile.stunnedUntil > Date.now()) {
+        showToast('💫 Bạn đang choáng 4 giây, chưa thể ngồi ghế!');
+        return;
+      }
+      const occupant = Object.values(appState.usersInRoom || {}).find(
+        (u) => u.uid !== appState.profile.uid && u.seated && u.seatId === seatCode
+      );
+      if (occupant) {
+        showToast(`Ghế ${seatCode} đang có ${occupant.name} ngồi!`);
+        return;
+      }
+      if (appState.profile.karaokeEcho) {
+        stopKaraokeEchoEffect();
+      }
+      appState.profile.seatId = seatCode;
+      appState.profile.seated = true;
+      appState.profile.freeX = null;
+      appState.profile.freeZ = null;
+      if (appState.profile.action === 'stage_dance') {
+        appState.profile.action = 'idle';
+        appState.profile.actionEndsAt = 0;
+        document.getElementById('stageDanceControlBar').style.display = 'none';
+      }
+      refreshSeatedHudBar();
+      await publishPresenceToRTDB();
+      showToast(`💺 Đã ngồi vào ghế ${seatCode}! Bấm "Ưu Tiên Xem Màn Hình" để hướng góc nhìn thẳng lên màn chiếu.`);
+    }
+
+    // Dựng nhân vật Chibi 3D chi tiết
+    function createChibiAvatar3D(userData) {
+      const root = new THREE.Group();
+      const bodyGroup = new THREE.Group();
+      root.add(bodyGroup);
+
+      const shirtMat = new THREE.MeshStandardMaterial({ color: userData.shirtColor || '#f59e0b', roughness: 0.42, metalness: 0.08 });
+      const trimMat = new THREE.MeshStandardMaterial({ color: userData.shirtTrim || '#fef08a', roughness: 0.36, metalness: 0.12 });
+      const pantsMat = new THREE.MeshStandardMaterial({ color: userData.pantsColor || '#1e293b', roughness: 0.5, metalness: 0.08 });
+      const skinMat = new THREE.MeshStandardMaterial({ color: userData.skinColor || '#ffdfb8', roughness: 0.48 });
+      const hairMat = new THREE.MeshStandardMaterial({
+        color: userData.hairColor || '#f8fafc',
+        roughness: 0.3,
+        metalness: 0.18
+      });
+
+      const torso = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.58, 0.38), shirtMat);
+      torso.position.y = 0.66;
+      torso.castShadow = true;
+      torso.userData = { targetUid: userData.uid };
+      bodyGroup.add(torso);
+      clickableTargets.push(torso);
+
+      const highCollar = new THREE.Mesh(new THREE.CylinderGeometry(0.21, 0.24, 0.15, 16, 1, true), trimMat);
+      highCollar.position.set(0, 0.99, 0.01);
+      bodyGroup.add(highCollar);
+
+      const zipperStrip = new THREE.Mesh(
+        new THREE.BoxGeometry(0.04, 0.54, 0.03),
+        new THREE.MeshStandardMaterial({ color: 0x27272a, roughness: 0.4 })
+      );
+      zipperStrip.position.set(0, 0.66, 0.195);
+      bodyGroup.add(zipperStrip);
+
+      const hemBand = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.08, 0.4), trimMat);
+      hemBand.position.set(0, 0.4, 0);
+      bodyGroup.add(hemBand);
+
+      const stripe = new THREE.Mesh(SHARED_GEO.stripe, trimMat);
+      stripe.position.y = 0.78;
+      bodyGroup.add(stripe);
+
+      const sCut = userData.shirtCut || 'hoodie';
+      if (sCut === 'hoodie') {
+        const hood = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.3, 0.26), shirtMat);
+        hood.position.set(0, 0.86, -0.24);
+        bodyGroup.add(hood);
+      } else if (sCut === 'sailor') {
+        const sailorCollar = new THREE.Mesh(new THREE.BoxGeometry(0.66, 0.15, 0.42), trimMat);
+        sailorCollar.position.set(0, 0.92, -0.02);
+        bodyGroup.add(sailorCollar);
+      } else if (sCut === 'kimono' || sCut === 'coat') {
+        const sash = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.13, 0.4), trimMat);
+        sash.position.set(0, 0.46, 0);
+        bodyGroup.add(sash);
+      } else if (sCut === 'armor') {
+        const shGeo = new THREE.BoxGeometry(0.18, 0.14, 0.34);
+        const shL = new THREE.Mesh(shGeo, trimMat);
+        shL.position.set(-0.39, 0.9, 0);
+        const shR = new THREE.Mesh(shGeo, trimMat);
+        shR.position.set(0.39, 0.9, 0);
+        bodyGroup.add(shL, shR);
+      } else if (sCut === 'cape_vest') {
+        const cape = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.68, 0.05), trimMat);
+        cape.position.set(0, 0.6, -0.22);
+        bodyGroup.add(cape);
+      }
+
+      const headGroup = new THREE.Group();
+      headGroup.position.y = 1.32;
+      headGroup.userData = { targetUid: userData.uid };
+      bodyGroup.add(headGroup);
+
+      const headMesh = new THREE.Mesh(new THREE.SphereGeometry(0.35, 22, 18), skinMat);
+      headMesh.scale.set(1.04, 0.96, 1.0);
+      headMesh.castShadow = true;
+      headMesh.userData = { targetUid: userData.uid };
+      headGroup.add(headMesh);
+      clickableTargets.push(headMesh);
+
+      const earGeo = new THREE.SphereGeometry(0.075, 12, 10);
+      earGeo.scale(0.6, 1.15, 0.8);
+      const earL = new THREE.Mesh(earGeo, skinMat);
+      earL.position.set(-0.36, -0.02, 0);
+      const earR = new THREE.Mesh(earGeo, skinMat);
+      earR.position.set(0.36, -0.02, 0);
+      headGroup.add(earL, earR);
+
+      const noseMesh = new THREE.Mesh(new THREE.ConeGeometry(0.032, 0.065, 8), skinMat);
+      noseMesh.position.set(0, -0.04, 0.35);
+      noseMesh.rotation.x = Math.PI * 0.42;
+      headGroup.add(noseMesh);
+
+      const hairCap = new THREE.Mesh(
+        new THREE.SphereGeometry(0.375, 22, 16, 0, Math.PI * 2, 0, Math.PI * 0.64),
+        hairMat
+      );
+      hairCap.position.y = 0.03;
+      headGroup.add(hairCap);
+
+      const spikeGeo = new THREE.ConeGeometry(0.115, 0.25, 8);
+      const spikeAngles = [-1.1, -0.55, 0, 0.55, 1.1];
+      spikeAngles.forEach((ang, idx) => {
+        const sp = new THREE.Mesh(spikeGeo, hairMat);
+        sp.position.set(Math.sin(ang) * 0.28, 0.31 - (idx % 2) * 0.04, Math.cos(ang) * 0.16);
+        sp.rotation.z = -ang * 0.65;
+        sp.rotation.x = 0.25;
+        headGroup.add(sp);
+      });
+
+      const hStyle = userData.hairStyle || 'spiky';
+      if (hStyle === 'twin') {
+        const bunGeo = new THREE.SphereGeometry(0.14, 12, 10);
+        const b1 = new THREE.Mesh(bunGeo, hairMat);
+        b1.position.set(-0.37, 0.14, -0.05);
+        const b2 = new THREE.Mesh(bunGeo, hairMat);
+        b2.position.set(0.37, 0.14, -0.05);
+        headGroup.add(b1, b2);
+      } else if (hStyle === 'bun') {
+        const topBun = new THREE.Mesh(new THREE.SphereGeometry(0.16, 12, 10), hairMat);
+        topBun.position.set(0, 0.42, -0.04);
+        headGroup.add(topBun);
+      } else if (hStyle === 'ponytail') {
+        const tail = new THREE.Mesh(new THREE.ConeGeometry(0.13, 0.42, 10), hairMat);
+        tail.position.set(0, 0.14, -0.4);
+        tail.rotation.x = -0.65;
+        headGroup.add(tail);
+      } else if (hStyle === 'long') {
+        const backHair = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.58, 0.18), hairMat);
+        backHair.position.set(0, -0.16, -0.26);
+        headGroup.add(backHair);
+      } else if (hStyle === 'sidebangs') {
+        const bang = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.14, 0.12), hairMat);
+        bang.position.set(0.05, 0.24, 0.31);
+        bang.rotation.z = -0.18;
+        headGroup.add(bang);
+      }
+
+      const irisMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
+      const glintMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+      const browMat = new THREE.MeshBasicMaterial({ color: 0x1e293b });
+
+      [-1, 1].forEach((side) => {
+        const xOff = side * 0.125;
+        const brow = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.026, 0.03), browMat);
+        brow.position.set(xOff, 0.11, 0.32);
+        brow.rotation.z = -side * 0.12;
+
+        const eyeW = new THREE.Mesh(new THREE.SphereGeometry(0.075, 14, 12), SHARED_MAT.eyeWhite);
+        eyeW.scale.set(1, 1.1, 0.55);
+        eyeW.position.set(xOff, 0.01, 0.31);
+
+        const iris = new THREE.Mesh(new THREE.SphereGeometry(0.048, 12, 10), irisMat);
+        iris.scale.set(1, 1.1, 0.5);
+        iris.position.set(xOff, 0.01, 0.335);
+
+        const glint = new THREE.Mesh(new THREE.SphereGeometry(0.018, 8, 8), glintMat);
+        glint.position.set(xOff - 0.018, 0.032, 0.352);
+
+        headGroup.add(brow, eyeW, iris, glint);
+      });
+
+      const leftArmPivot = new THREE.Group();
+      leftArmPivot.position.set(-0.4, 0.9, 0);
+      bodyGroup.add(leftArmPivot);
+      const lArm = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.44, 0.17), shirtMat);
+      lArm.position.y = -0.2;
+      const lCuff = new THREE.Mesh(new THREE.BoxGeometry(0.19, 0.08, 0.19), trimMat);
+      lCuff.position.y = -0.4;
+      const lHand = new THREE.Mesh(SHARED_GEO.hand, skinMat);
+      lHand.position.y = -0.48;
+      leftArmPivot.add(lArm, lCuff, lHand);
+
+      const rightArmPivot = new THREE.Group();
+      rightArmPivot.position.set(0.4, 0.9, 0);
+      bodyGroup.add(rightArmPivot);
+      const rArm = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.44, 0.17), shirtMat);
+      rArm.position.y = -0.2;
+      const rCuff = new THREE.Mesh(new THREE.BoxGeometry(0.19, 0.08, 0.19), trimMat);
+      rCuff.position.y = -0.4;
+      const rHand = new THREE.Mesh(SHARED_GEO.hand, skinMat);
+      rHand.position.y = -0.48;
+      rightArmPivot.add(rArm, rCuff, rHand);
+
+      const hammerProp = new THREE.Group();
+      hammerProp.position.set(0, -0.42, 0.12);
+      hammerProp.visible = false;
+      const stick = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.032, 0.032, 0.72, 10),
+        new THREE.MeshStandardMaterial({ color: 0x92400e, roughness: 0.5 })
+      );
+      stick.position.set(0, -0.18, 0.25);
+      stick.rotation.x = Math.PI * 0.45;
+      hammerProp.add(stick);
+      const giantHead = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.38, 0.38, 0.68, 16),
+        new THREE.MeshStandardMaterial({ color: 0xfacc15, emissive: 0xca8a04, emissiveIntensity: 0.35 })
+      );
+      giantHead.rotation.z = Math.PI * 0.5;
+      giantHead.position.set(0, -0.12, 0.58);
+      hammerProp.add(giantHead);
+      rightArmPivot.add(hammerProp);
+
+      const pCut = userData.pantsCut || 'trousers';
+      const legLen = (pCut === 'shorts' || pCut === 'skirt') ? 0.24 : 0.36;
+      const legGeo = new THREE.BoxGeometry(pCut === 'skirt' ? 0.28 : 0.21, legLen, pCut === 'skirt' ? 0.28 : 0.22);
+
+      const leftLeg = new THREE.Group();
+      leftLeg.position.set(-0.15, 0.38, 0);
+      bodyGroup.add(leftLeg);
+      const lLegMesh = new THREE.Mesh(legGeo, pantsMat);
+      lLegMesh.position.y = -legLen * 0.45;
+      const lCuffLeg = new THREE.Mesh(new THREE.BoxGeometry(0.23, 0.07, 0.24), trimMat);
+      lCuffLeg.position.y = -0.24;
+      const lShoe = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.12, 0.3), SHARED_MAT.shoe);
+      lShoe.position.set(0, -0.34, 0.04);
+      leftLeg.add(lLegMesh, lCuffLeg, lShoe);
+
+      const rightLeg = new THREE.Group();
+      rightLeg.position.set(0.15, 0.38, 0);
+      bodyGroup.add(rightLeg);
+      const rLegMesh = new THREE.Mesh(legGeo, pantsMat);
+      rLegMesh.position.y = -legLen * 0.45;
+      const rCuffLeg = new THREE.Mesh(new THREE.BoxGeometry(0.23, 0.07, 0.24), trimMat);
+      rCuffLeg.position.y = -0.24;
+      const rShoe = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.12, 0.3), SHARED_MAT.shoe);
+      rShoe.position.set(0, -0.34, 0.04);
+      rightLeg.add(rLegMesh, rCuffLeg, rShoe);
+
+      const acc = userData.accessory || 'none';
+      if (acc === 'crown' || acc === 'bunny_ears' || acc === 'cat_ears' || acc === 'horns' || acc === 'antlers' || acc === 'halo' || acc === 'witch_hat' || acc === 'pirate_hat' || acc === 'party_hat') {
+        const accTop = new THREE.Mesh(new THREE.ConeGeometry(0.16, 0.32, 8), SHARED_MAT.gold);
+        accTop.position.set(0, 0.44, 0);
+        headGroup.add(accTop);
+      } else if (acc === 'angel_wings' || acc === 'demon_wings' || acc === 'cape' || acc === 'jetpack') {
+        const wingMat = new THREE.MeshStandardMaterial({
+          color: acc === 'demon_wings' ? 0x7f1d1d : (acc === 'jetpack' ? 0xf97316 : 0xf8fafc),
+          emissive: acc === 'angel_wings' ? 0x38bdf8 : 0x000000,
+          emissiveIntensity: 0.25
+        });
+        const wL = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.34, 0.08), wingMat);
+        wL.position.set(-0.38, 0.78, -0.24);
+        wL.rotation.y = 0.35;
+        const wR = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.34, 0.08), wingMat);
+        wR.position.set(0.38, 0.78, -0.24);
+        wR.rotation.y = -0.35;
+        bodyGroup.add(wL, wR);
+      } else if (acc !== 'none') {
+        const orb = new THREE.Mesh(new THREE.OctahedronGeometry(0.14, 0), SHARED_MAT.gold);
+        orb.position.set(0, 1.86, 0);
+        bodyGroup.add(orb);
+      }
+
+      const stunRing = new THREE.Mesh(
+        new THREE.TorusGeometry(0.34, 0.03, 8, 20),
+        new THREE.MeshBasicMaterial({ color: 0xfef08a })
+      );
+      stunRing.rotation.x = Math.PI / 2;
+      stunRing.position.set(0, 1.8, 0);
+      stunRing.visible = false;
+      bodyGroup.add(stunRing);
+
+      const labelCanvas = document.createElement('canvas');
+      labelCanvas.width = 320;
+      labelCanvas.height = 72;
+      const lCtx = labelCanvas.getContext('2d');
+      lCtx.fillStyle = 'rgba(15, 11, 24, 0.82)';
+      lCtx.beginPath();
+      lCtx.roundRect(12, 10, 296, 52, 16);
+      lCtx.fill();
+      lCtx.strokeStyle = userData.isAdmin ? '#fbbf24' : 'rgba(255,255,255,0.25)';
+      lCtx.lineWidth = 2.5;
+      lCtx.stroke();
+      lCtx.fillStyle = userData.isAdmin ? '#fde047' : '#ffffff';
+      lCtx.font = 'bold 22px "Be Vietnam Pro", sans-serif';
+      lCtx.textAlign = 'center';
+      lCtx.textBaseline = 'middle';
+      lCtx.fillText(`${userData.isAdmin ? '👑 ' : ''}${userData.name || 'Khán giả'}`, 160, 36);
+
+      const labelTex = new THREE.CanvasTexture(labelCanvas);
+      const nameSprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: labelTex, transparent: true }));
+      nameSprite.scale.set(1.85, 0.42, 1);
+      nameSprite.position.set(0, 2.12, 0);
+      root.add(nameSprite);
+
+      return {
+        root,
+        bodyGroup,
+        headGroup,
+        leftArmPivot,
+        rightArmPivot,
+        leftLeg,
+        rightLeg,
+        hammerProp,
+        stunRing,
+        nameSprite
+      };
+    }
+
+    function syncAllCharacters3D() {
+      const activeUids = new Set(Object.keys(appState.usersInRoom));
+      Object.keys(character3DMeshes).forEach((uid) => {
+        if (!activeUids.has(uid)) {
+          scene.remove(character3DMeshes[uid].root);
+          delete character3DMeshes[uid];
+        }
+      });
+
+      let anyMemberCaged = false;
+      let stageSlotIdx = 0;
+      const nowMs = Date.now();
+
+      Object.values(appState.usersInRoom).forEach((u) => {
+        if (u.caged) anyMemberCaged = true;
+
+        const sig = `${u.hairColor}|${u.hairStyle}|${u.shirtColor}|${u.shirtTrim}|${u.shirtCut}|${u.pantsColor}|${u.pantsCut}|${u.accessory}|${u.name}|${u.isAdmin}`;
+        let node = character3DMeshes[u.uid];
+        if (!node || node.sig !== sig) {
+          if (node) scene.remove(node.root);
+          const created = createChibiAvatar3D(u);
+          node = {
+            ...created,
+            uid: u.uid,
+            sig,
+            currentPos: new THREE.Vector3(0, 0, 1),
+            targetPos: new THREE.Vector3(0, 0, 1),
+            knockArcProgress: 0
+          };
+          scene.add(node.root);
+          character3DMeshes[u.uid] = node;
+        }
+
+        const isDanceActive = (u.action === 'stage_dance') && (!u.actionEndsAt || u.actionEndsAt > nowMs);
+        node.userData = {
+          ...u,
+          action: (u.action === 'stage_dance' && !isDanceActive) ? 'idle' : u.action
+        };
+
+        let nextTarget = seatWorldCoords[u.seatId] || seatWorldCoords['C05'];
+        if (u.caged) {
+          nextTarget = new THREE.Vector3(DOG_CAGE_POS.x, getFloorHeight(DOG_CAGE_POS.x, DOG_CAGE_POS.z) + 0.02, DOG_CAGE_POS.z);
+        } else if (isDanceActive) {
+          const slot = STAGE_DANCE_SLOTS[Math.min(stageSlotIdx, STAGE_DANCE_SLOTS.length - 1)];
+          nextTarget = new THREE.Vector3(slot.x, getFloorHeight(slot.x, slot.z) + 0.02, slot.z);
+          stageSlotIdx += 1;
+        } else if (u.karaokeEcho) {
+          const mx = STAGE_MIC_POS.x - 0.35;
+          const mz = STAGE_MIC_POS.z + 0.55;
+          nextTarget = new THREE.Vector3(mx, getFloorHeight(mx, mz) + 0.02, mz);
+        } else if (u.action === 'oxygen') {
+          nextTarget = new THREE.Vector3(OXYGEN_STATION_POS.x - 0.55, getFloorHeight(OXYGEN_STATION_POS.x - 0.55, OXYGEN_STATION_POS.z) + 0.02, OXYGEN_STATION_POS.z);
+        } else if (typeof u.freeX === 'number' && typeof u.freeZ === 'number' && !u.seated) {
+          const resolved = resolveWalkablePosition(u.freeX, u.freeZ);
+          nextTarget = new THREE.Vector3(resolved.x, resolved.groundY + 0.02, resolved.z);
+        } else if (u.seated && seatWorldCoords[u.seatId]) {
+          const sPos = seatWorldCoords[u.seatId];
+          nextTarget = new THREE.Vector3(sPos.x, getFloorHeight(sPos.x, sPos.z) + 0.02, sPos.z);
+        }
+
+        if (u.action === 'knocked_back') {
+          node.knockArcProgress = 0.01;
+        }
+        node.targetPos = nextTarget;
+      });
+
+      jailerGroup.visible = anyMemberCaged;
+    }
+
+    // Raycast click vào ghế ngồi hoặc nhân vật 3D khác
+    const raycaster = new THREE.Raycaster();
+    const pointerNdc = new THREE.Vector2();
+    let pointerDownXY = { x: 0, y: 0 };
+
+    renderer.domElement.addEventListener('pointerdown', (e) => {
+      pointerDownXY = { x: e.clientX, y: e.clientY };
+    });
+
+    renderer.domElement.addEventListener('pointerup', (e) => {
+      if (Math.hypot(e.clientX - pointerDownXY.x, e.clientY - pointerDownXY.y) > 6) return;
+      const rect = renderer.domElement.getBoundingClientRect();
+      pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster.setFromCamera(pointerNdc, camera);
+      const hits = raycaster.intersectObjects(clickableTargets, false);
+      if (hits.length > 0) {
+        const hitObj = hits[0].object;
+        const hitUid = hitObj.userData?.targetUid;
+        if (hitUid && hitUid !== appState.profile.uid && appState.usersInRoom[hitUid]) {
+          openPeerInteractionMenu(appState.usersInRoom[hitUid]);
+          return;
+        }
+        const hitSeatId = hitObj.userData?.seatId;
+        if (hitSeatId) {
+          sitOnSeatByClick(hitSeatId);
+          return;
+        }
+      }
+    });
+
+    // Vòng lặp 60 FPS mượt mà + Camera góc nhìn thứ 3 bám mượt theo nhân vật
+    const clock = new THREE.Clock();
+    const thirdPersonOffset = new THREE.Vector3(0, 2.35, 4.4);
+    let lastCameraTargetPos = null;
+    let spaceHopVelY = 0;
+    let spaceHopOffsetY = 0;
+
+    function animateLoop() {
+      requestAnimationFrame(animateLoop);
+      const dt = Math.min(clock.getDelta(), 0.05);
+      const elapsed = clock.getElapsedTime();
+      const nowMs = Date.now();
+      const lerpAlpha = 1 - Math.exp(-12 * dt);
+
+      if (spaceHopVelY > 0 || spaceHopOffsetY > 0) {
+        spaceHopOffsetY += spaceHopVelY * dt;
+        spaceHopVelY -= 16.5 * dt;
+        if (spaceHopOffsetY <= 0) {
+          spaceHopOffsetY = 0;
+          spaceHopVelY = 0;
+        }
+      }
+
+      const lightsOff = Boolean(appState.mediaState?.lightsOff);
+      ambientLight.intensity = lightsOff ? 0.16 : 0.85;
+      hemiLight.intensity = lightsOff ? 0.12 : 0.7;
+      screenGlowLight.intensity = lightsOff ? 3.2 : 2.2;
+
+      if (jailerGroup.visible) {
+        const whipSwing = Math.sin(elapsed * 14);
+        jailerRightArm.rotation.x = -1.35 + whipSwing * 0.95;
+        jailerGroup.position.set(
+          JAILER_STAND_POS.x + Math.sin(elapsed * 5) * 0.08,
+          getFloorHeight(JAILER_STAND_POS.x, JAILER_STAND_POS.z) + 0.02,
+          JAILER_STAND_POS.z
+        );
+      }
+
+      Object.values(character3DMeshes).forEach((node) => {
+        const u = node.userData || {};
+        const isStunned = Boolean(u.stunnedUntil && u.stunnedUntil > nowMs);
+        const expiredDance = (u.action === 'stage_dance' && u.actionEndsAt && u.actionEndsAt <= nowMs);
+        if (expiredDance && u.uid === appState.profile.uid) {
+          appState.profile.action = 'idle';
+          appState.profile.actionEndsAt = 0;
+          document.getElementById('stageDanceControlBar').style.display = 'none';
+          publishPresenceToRTDB().catch(() => {});
+        }
+        const activeAction = isStunned
+          ? 'stunned'
+          : ((u.actionEndsAt && u.actionEndsAt < nowMs) ? 'idle' : (u.action || 'idle'));
+
+        if (node.hammerProp) node.hammerProp.visible = (activeAction === 'giant_hammer');
+        if (node.stunRing) {
+          node.stunRing.visible = isStunned;
+          if (isStunned) node.stunRing.rotation.z = elapsed * 6;
+        }
+
+        if (node.targetPos && node.currentPos) {
+          if (node.knockArcProgress > 0 && node.knockArcProgress < 1) {
+            node.knockArcProgress = Math.min(1, node.knockArcProgress + dt * 2.4);
+            node.currentPos.lerp(node.targetPos, 0.18);
+          } else {
+            node.knockArcProgress = 0;
+            node.currentPos.lerp(node.targetPos, lerpAlpha);
+          }
+          const exactFloor = getFloorHeight(node.currentPos.x, node.currentPos.z) + 0.02;
+          node.currentPos.y = exactFloor;
+          node.root.position.x = node.currentPos.x;
+          node.root.position.z = node.currentPos.z;
+        }
+
+        const baseFloorY = getFloorHeight(node.root.position.x, node.root.position.z) + 0.02;
+        let targetY = baseFloorY;
+        if (node.knockArcProgress > 0 && node.knockArcProgress < 1) {
+          targetY += Math.sin(node.knockArcProgress * Math.PI) * 1.45;
+        }
+
+        let desiredYaw = Math.PI;
+        let bodyPitch = 0;
+        let bodyRoll = 0;
+        let bodyYawSpin = 0;
+        let headRoll = 0;
+        let headYawSpin = 0;
+        let lArmX = 0, lArmZ = 0;
+        let rArmX = 0, rArmZ = 0;
+        let lLegX = 0, rLegX = 0;
+
+        if (typeof u.yaw === 'number' && !u.seated && activeAction === 'idle' && !u.caged && !u.karaokeEcho) {
+          desiredYaw = u.yaw;
+        }
+
+        const partnerNode = u.actionTargetUid ? character3DMeshes[u.actionTargetUid] : null;
+        if (partnerNode && ['handshake', 'wave_at', 'punch', 'kiss', 'giant_hammer'].includes(activeAction)) {
+          const dx = partnerNode.root.position.x - node.root.position.x;
+          const dz = partnerNode.root.position.z - node.root.position.z;
+          desiredYaw = Math.atan2(dx, dz);
+        }
+
+        if (u.caged) {
+          lLegX = -1.2;
+          rLegX = -1.2;
+          bodyRoll = Math.sin(elapsed * 26) * 0.14;
+          lArmZ = 2.3 + Math.sin(elapsed * 22) * 0.35;
+          rArmZ = -2.3 - Math.sin(elapsed * 22) * 0.35;
+          targetY += 0.1 + Math.abs(Math.sin(elapsed * 14)) * 0.2;
+        } else if (isStunned) {
+          bodyPitch = 0.3;
+          headRoll = Math.sin(elapsed * 24) * 0.36;
+          lArmZ = 0.65;
+          rArmZ = -0.65;
+        } else if (activeAction === 'giant_hammer') {
+          rArmX = -1.7 + Math.sin(elapsed * 14) * 1.1;
+          bodyPitch = 0.32;
+        } else if (activeAction === 'stage_dance') {
+          desiredYaw = 0;
+          const dStyle = u.danceStyle || 'pop';
+          if (dStyle === 'roll') {
+            const phase = (elapsed * 4.2) % (Math.PI * 2);
+            bodyPitch = phase;
+            targetY += 0.34 + Math.abs(Math.sin(phase)) * 0.28;
+            lArmZ = 2.2;
+            rArmZ = -2.2;
+            lLegX = Math.sin(elapsed * 10) * 0.65;
+            rLegX = -Math.sin(elapsed * 10) * 0.65;
+          } else if (dStyle === 'headspin') {
+            headYawSpin = elapsed * 13.5;
+            headRoll = Math.sin(elapsed * 9) * 0.22;
+            bodyPitch = 0.35 + Math.cos(elapsed * 7) * 0.12;
+            bodyRoll = Math.sin(elapsed * 7) * 0.22;
+            targetY += Math.abs(Math.sin(elapsed * 8)) * 0.18;
+            lArmZ = 1.9 + Math.sin(elapsed * 9) * 0.35;
+            rArmZ = -1.9 - Math.sin(elapsed * 9) * 0.35;
+            lLegX = Math.cos(elapsed * 8) * 0.5;
+            rLegX = -Math.cos(elapsed * 8) * 0.5;
+          } else if (dStyle === 'hiphop') {
+            const beat = Math.abs(Math.sin(elapsed * 7.5));
+            targetY += beat * 0.26;
+            bodyYawSpin = Math.sin(elapsed * 5.5) * 0.35;
+            bodyRoll = Math.cos(elapsed * 7.5) * 0.24;
+            bodyPitch = 0.16 * beat;
+            lArmX = -1.1 + Math.sin(elapsed * 7.5) * 0.6;
+            rArmX = -1.1 - Math.sin(elapsed * 7.5) * 0.6;
+            lArmZ = 1.25;
+            rArmZ = -1.25;
+            lLegX = -0.55 * beat;
+            rLegX = 0.45 * beat;
+          } else if (dStyle === 'hype') {
+            targetY += Math.abs(Math.sin(elapsed * 12)) * 0.36;
+            bodyRoll = Math.sin(elapsed * 10) * 0.34;
+            lArmZ = 2.45 + Math.sin(elapsed * 13) * 0.45;
+            rArmZ = -2.45 + Math.cos(elapsed * 13) * 0.45;
+            lLegX = Math.sin(elapsed * 12) * 0.55;
+            rLegX = -Math.sin(elapsed * 12) * 0.55;
+          } else {
+            targetY += Math.abs(Math.sin(elapsed * 8)) * 0.24;
+            bodyRoll = Math.sin(elapsed * 6.5) * 0.28;
+            bodyPitch = Math.cos(elapsed * 6.5) * 0.16;
+            headRoll = -Math.sin(elapsed * 7) * 0.25;
+            lArmZ = 2.3 + Math.sin(elapsed * 9) * 0.5;
+            rArmZ = -2.3 + Math.cos(elapsed * 9) * 0.5;
+            lLegX = Math.sin(elapsed * 8) * 0.42;
+            rLegX = -Math.sin(elapsed * 8) * 0.42;
+          }
+        } else if (u.karaokeEcho) {
+          desiredYaw = 0;
+          rArmX = -1.35;
+          bodyRoll = Math.sin(elapsed * 4) * 0.1;
+        } else if (activeAction === 'handshake') {
+          rArmX = -1.1;
+          rArmZ = -0.25 + Math.sin(elapsed * 12) * 0.22;
+        } else if (activeAction === 'wave_at' || activeAction === 'wave') {
+          rArmZ = -2.45 + Math.sin(elapsed * 11) * 0.45;
+        } else if (activeAction === 'punch') {
+          rArmX = -1.55 + Math.sin(elapsed * 18) * 0.55;
+        } else if (activeAction === 'kiss') {
+          bodyPitch = 0.22;
+          lArmX = -0.85;
+          rArmX = -0.85;
+        } else if (activeAction === 'hype') {
+          targetY += Math.abs(Math.sin(elapsed * 9)) * 0.22;
+          lArmZ = 2.2 + Math.sin(elapsed * 10) * 0.4;
+          rArmZ = -2.2 - Math.sin(elapsed * 10) * 0.4;
+        } else if (activeAction === 'jump') {
+          targetY += Math.abs(Math.sin(elapsed * 6.5)) * 0.35;
+        } else if (u.seated) {
+          lLegX = -1.35;
+          rLegX = -1.35;
+        }
+
+        if (u.uid === appState.profile.uid && spaceHopOffsetY > 0) {
+          targetY += Math.min(spaceHopOffsetY, 0.42);
+        }
+
+        node.root.position.y = THREE.MathUtils.lerp(node.root.position.y, targetY, lerpAlpha);
+        node.root.rotation.y = desiredYaw;
+        node.bodyGroup.rotation.x = THREE.MathUtils.lerp(node.bodyGroup.rotation.x, bodyPitch, lerpAlpha);
+        node.bodyGroup.rotation.y = THREE.MathUtils.lerp(node.bodyGroup.rotation.y, bodyYawSpin, lerpAlpha);
+        node.bodyGroup.rotation.z = THREE.MathUtils.lerp(node.bodyGroup.rotation.z, bodyRoll, lerpAlpha);
+        node.headGroup.rotation.y = THREE.MathUtils.lerp(node.headGroup.rotation.y, headYawSpin, lerpAlpha);
+        node.headGroup.rotation.z = THREE.MathUtils.lerp(node.headGroup.rotation.z, headRoll, lerpAlpha);
+        node.leftArmPivot.rotation.x = THREE.MathUtils.lerp(node.leftArmPivot.rotation.x, lArmX, lerpAlpha);
+        node.leftArmPivot.rotation.z = THREE.MathUtils.lerp(node.leftArmPivot.rotation.z, lArmZ, lerpAlpha);
+        node.rightArmPivot.rotation.x = THREE.MathUtils.lerp(node.rightArmPivot.rotation.x, rArmX, lerpAlpha);
+        node.rightArmPivot.rotation.z = THREE.MathUtils.lerp(node.rightArmPivot.rotation.z, rArmZ, lerpAlpha);
+        node.leftLeg.rotation.x = THREE.MathUtils.lerp(node.leftLeg.rotation.x, lLegX, lerpAlpha);
+        node.rightLeg.rotation.x = THREE.MathUtils.lerp(node.rightLeg.rotation.x, rLegX, lerpAlpha);
+      });
+
+      // Cập nhật camera góc nhìn thứ 3 bám mượt theo nhân vật
+      const myNode = character3DMeshes[appState.profile.uid];
+      if (myNode) {
+        const isCurrentlyDancingOnStage = (appState.profile.action === 'stage_dance')
+          && (!appState.profile.actionEndsAt || appState.profile.actionEndsAt > nowMs);
+        if (isCurrentlyDancingOnStage) {
+          const dancerFocus = new THREE.Vector3(myNode.root.position.x, myNode.root.position.y + 1.1, myNode.root.position.z);
+          const dancerCamPos = new THREE.Vector3(myNode.root.position.x, myNode.root.position.y + 1.75, -3.4);
+          controls.target.lerp(dancerFocus, 1 - Math.exp(-10 * dt));
+          camera.position.lerp(dancerCamPos, 1 - Math.exp(-8 * dt));
+          if (lastCameraTargetPos) lastCameraTargetPos.copy(controls.target);
+        } else {
+          if (appState.profile.action === 'stage_dance') {
+            appState.profile.action = 'idle';
+            appState.profile.actionEndsAt = 0;
+            document.getElementById('stageDanceControlBar').style.display = 'none';
+          }
+          if (appState.profile.seated && appState.seatScreenPriority) {
+            const seatFocus = new THREE.Vector3(myNode.root.position.x * 0.35, 3.85, -9.6);
+            const screenViewCamPos = new THREE.Vector3(
+              myNode.root.position.x * 0.35,
+              Math.max(myNode.root.position.y + 1.65, 2.4),
+              Math.max(myNode.root.position.z - 1.2, -2.5)
+            );
+            controls.target.lerp(seatFocus, 1 - Math.exp(-10 * dt));
+            camera.position.lerp(screenViewCamPos, 1 - Math.exp(-8 * dt));
+            if (lastCameraTargetPos) lastCameraTargetPos.copy(controls.target);
+          } else {
+            const focusPoint = new THREE.Vector3(
+              myNode.root.position.x,
+              myNode.root.position.y + 1.38,
+              myNode.root.position.z
+            );
+            if (!lastCameraTargetPos) {
+              lastCameraTargetPos = focusPoint.clone();
+              controls.target.copy(focusPoint);
+              camera.position.copy(focusPoint).add(thirdPersonOffset);
+            } else {
+              lastCameraTargetPos.lerp(focusPoint, 1 - Math.exp(-10 * dt));
+              const smoothedDelta = new THREE.Vector3().subVectors(lastCameraTargetPos, controls.target);
+              controls.target.add(smoothedDelta);
+              camera.position.add(smoothedDelta);
+              camera.position.x = Math.max(-11.2, Math.min(11.2, camera.position.x));
+              camera.position.z = Math.max(-9.6, Math.min(11.8, camera.position.z));
+              const camFloorY = getFloorHeight(camera.position.x, camera.position.z) + 1.15;
+              if (camera.position.y < camFloorY) camera.position.y = camFloorY;
+            }
+          }
+        }
+      }
+
+      controls.update();
+      renderer.render(scene, camera);
+      css3dRenderer.render(scene, camera);
+      updateScreenCss3dOccluderMask();
+    }
+    animateLoop();
+
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      css3dRenderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    // Camera presets & UI toggles
+    window.focusCameraPreset = function(mode) {
+      const myNode = character3DMeshes[appState.profile.uid];
+      const basePos = myNode ? myNode.root.position.clone() : new THREE.Vector3(0, 0.02, 1.5);
+      if (mode === 'screen') {
+        appState.seatScreenPriority = true;
+        refreshSeatedHudBar();
+        controls.target.set(basePos.x * 0.35, 3.85, -9.6);
+        camera.position.set(basePos.x * 0.35, Math.max(basePos.y + 1.65, 2.4), Math.max(basePos.z - 1.2, -2.5));
+      } else if (mode === 'seat') {
+        appState.seatScreenPriority = false;
+        refreshSeatedHudBar();
+        const pos = seatWorldCoords[appState.profile.seatId] || seatWorldCoords['C05'];
+        controls.target.set(pos.x, pos.y + 1.25, pos.z);
+        camera.position.set(pos.x, pos.y + 2.35, pos.z + 4.1);
+      } else {
+        appState.seatScreenPriority = false;
+        refreshSeatedHudBar();
+        controls.target.set(basePos.x, basePos.y + 1.38, basePos.z);
+        camera.position.set(basePos.x, basePos.y + 2.65, basePos.z + 5.4);
+      }
+      if (lastCameraTargetPos) lastCameraTargetPos.copy(controls.target);
+      controls.update();
+    };
+
+    window.toggleActionPickerDrawer = function() {
+      const el = document.getElementById('actionPickerDrawer');
+      el.style.display = (el.style.display === 'none' || !el.style.display) ? 'block' : 'none';
+    };
+
+    window.toggleChatCollapse = function() {
+      const body = document.getElementById('chatBodyPanel');
+      const btn = document.getElementById('chatCollapseBtn');
+      const isHidden = body.style.display === 'none';
+      body.style.display = isHidden ? 'block' : 'none';
+      btn.textContent = isHidden ? 'Thu gọn' : 'Mở rộng';
+    };
+
+    window.toggleAudienceVolumeMixer = function() {
+      const panel = document.getElementById('audienceVolumeMixerPanel');
+      if (!panel) return;
+      const nextOpen = panel.style.display === 'none' || !panel.style.display;
+      panel.style.display = nextOpen ? 'flex' : 'none';
+      if (nextOpen) renderAudienceVolumeMixer();
+    };
+
+    function applyUserVolumeToAudioElement(uid, volPercent) {
+      const pct = Math.max(0, Math.min(150, Number(volPercent)));
+      appState.voice.userVolumes[uid] = pct;
+      const audioEl = appState.voice.remoteAudios?.[uid];
+      if (audioEl) {
+        audioEl.volume = Math.min(1, pct / 100);
+        audioEl.muted = pct === 0;
+      }
+      const label = document.getElementById(`volLabel_${uid}`);
+      if (label) label.textContent = `${pct}%`;
+    }
+
+    window.onUserVolumeSliderChange = function(uid, value) {
+      applyUserVolumeToAudioElement(uid, Number(value));
+    };
+
+    window.quickToggleUserListenMute = function(uid) {
+      const cur = appState.voice.userVolumes[uid] ?? 100;
+      const nextVal = cur > 0 ? 0 : 100;
+      applyUserVolumeToAudioElement(uid, nextVal);
+      const slider = document.getElementById(`volSlider_${uid}`);
+      if (slider) slider.value = String(nextVal);
+      renderAudienceVolumeMixer();
+    };
+
+    function renderAudienceVolumeMixer() {
+      const container = document.getElementById('audienceVolumeList');
+      if (!container) return;
+      const peers = Object.values(appState.usersInRoom || {}).filter((u) => u.uid !== appState.profile.uid);
+      if (!peers.length) {
+        container.innerHTML = '<div class="text-stone-400 text-[11px]">Chưa có thành viên khác trong phòng.</div>';
+        return;
+      }
+      container.innerHTML = peers.map((u) => {
+        const vol = appState.voice.userVolumes[u.uid] ?? 100;
+        const isMuted = vol === 0;
+        return `<div class="p-2 rounded-xl bg-white/5 border border-white/10 space-y-1.5">
+          <div class="flex items-center justify-between gap-2">
+            <span class="font-bold text-white truncate">${escapeText(u.name || 'Khán giả')} <span class="text-[10px] text-stone-400">#${escapeText(u.shortId || '')}</span></span>
+            <div class="flex items-center gap-1.5 shrink-0">
+              <span id="volLabel_${u.uid}" class="text-[11px] font-extrabold text-teal-300 w-9 text-right">${vol}%</span>
+              <button type="button" onclick="quickToggleUserListenMute('${u.uid}')"
+                      class="px-2 py-0.5 rounded-lg text-[10px] font-extrabold ${isMuted ? 'bg-rose-600/35 text-rose-200' : 'bg-teal-500/25 text-teal-200'}">
+                ${isMuted ? 'Tắt' : 'Bật'}
+              </button>
+            </div>
+          </div>
+          <input id="volSlider_${u.uid}" type="range" min="0" max="150" step="5" value="${vol}"
+                 oninput="onUserVolumeSliderChange('${u.uid}', this.value)"
+                 class="w-full accent-teal-400 cursor-pointer" />
+        </div>`;
+      }).join('');
+    }
+
+    // Hồ sơ & Skin mặc định khi mới vào phòng
+    const STARTER_SKINS = [
+      { id: 'out_01', label: 'Hoàng Đế Vàng' },
+      { id: 'out_08', label: 'Ninja Làng Lá' },
+      { id: 'out_03', label: 'Công Tử Băng' },
+      { id: 'out_05', label: 'Hoa Anh Đào' },
+      { id: 'out_04', label: 'Cyber Neon' },
+      { id: 'out_10', label: 'Tổng Tài Đen' }
+    ];
+    let selectedStarterOutfitId = 'out_01';
+
+    function renderStarterSkinPresets() {
+      const box = document.getElementById('starterSkinPresetGrid');
+      if (!box) return;
+      box.innerHTML = STARTER_SKINS.map((s) => {
+        const out = OUTFIT_CATALOG.find((o) => o.id === s.id) || OUTFIT_CATALOG[0];
+        const active = selectedStarterOutfitId === out.id;
+        return `<button type="button" onclick="pickStarterSkin('${out.id}')"
+                class="p-2 rounded-xl border text-left flex items-center gap-2 transition ${active ? 'bg-amber-400/20 border-amber-400 text-white' : 'bg-white/5 border-white/10 text-stone-300 hover:bg-white/10'}">
+          <span class="w-4 h-4 rounded-full shrink-0 border border-white/30" style="background:${out.shirtColor}"></span>
+          <span class="text-[11px] font-bold truncate">${escapeText(s.label)}</span>
+        </button>`;
+      }).join('');
+    }
+
+    window.pickStarterSkin = function(outfitId) {
+      const out = OUTFIT_CATALOG.find((o) => o.id === outfitId);
+      if (!out) return;
+      selectedStarterOutfitId = out.id;
+      appState.profile.hairColor = out.hairColor;
+      appState.profile.hairStyle = out.hairStyle;
+      appState.profile.shirtColor = out.shirtColor;
+      appState.profile.shirtTrim = out.shirtTrim;
+      appState.profile.shirtCut = out.shirtCut;
+      appState.profile.pantsColor = out.pantsColor;
+      appState.profile.pantsCut = out.pantsCut;
+      ['hair_', 'shirt_', 'pants_'].forEach((p) => {
+        const k = `${p}${out.id}`;
+        if (!appState.profile.ownedItems.includes(k)) appState.profile.ownedItems.push(k);
+      });
+      document.getElementById('headerProfileSwatch').style.backgroundColor = out.shirtColor;
+      renderStarterSkinPresets();
+    };
+
+    window.openProfileModal = function(isOnboarding = false) {
+      document.getElementById('profileNameInput').value = appState.profile.name;
+      document.getElementById('profileSeatSelect').value = appState.profile.seatId;
+      document.getElementById('profileModalTitle').textContent = isOnboarding
+        ? '✨ Đặt Tên & Chọn Skin Mặc Định Vào Rạp'
+        : '👤 Hồ Sơ Nhân Vật & Ghế Ngồi';
+      document.getElementById('closeProfileModalBtn').style.display = isOnboarding ? 'none' : 'inline-block';
+      renderStarterSkinPresets();
+      document.getElementById('profileModal').style.display = 'flex';
+    };
+
+    window.closeProfileModal = function() {
+      document.getElementById('profileModal').style.display = 'none';
+    };
+
+    window.saveProfileAndSit = async function() {
+      const nm = document.getElementById('profileNameInput').value.trim();
+      const st = document.getElementById('profileSeatSelect').value;
+      appState.profile.name = nm || ('Khán Giả ' + appState.profile.shortId);
+      if (st) {
+        appState.profile.seatId = st;
+        appState.profile.seated = true;
+        appState.profile.freeX = null;
+        appState.profile.freeZ = null;
+      }
+      appState.entered = true;
+      document.getElementById('headerProfileName').textContent = appState.profile.name;
+      document.getElementById('headerProfileSwatch').style.backgroundColor = appState.profile.shirtColor;
+      refreshSeatedHudBar();
+      closeProfileModal();
+      await publishPresenceToRTDB();
+      showToast(`Chào mừng ${appState.profile.name} (Ghế ${appState.profile.seatId})!`);
+    };
+
+    // Kho Đồ Nhân Vật + Preview 3D
+    let lockerPreviewScene, lockerPreviewCam, lockerPreviewRenderer, lockerPreviewGroup;
+
+    function initLockerPreview3D() {
+      const host = document.getElementById('lockerAvatarPreviewHost');
+      if (!host || lockerPreviewRenderer) return;
+      const w = host.clientWidth || 240;
+      const h = host.clientHeight || 200;
+      lockerPreviewScene = new THREE.Scene();
+      lockerPreviewScene.background = new THREE.Color(0x0d0914);
+      lockerPreviewCam = new THREE.PerspectiveCamera(45, w / h, 0.1, 30);
+      lockerPreviewCam.position.set(0, 1.2, 2.8);
+      lockerPreviewCam.lookAt(0, 0.85, 0);
+
+      lockerPreviewRenderer = new THREE.WebGLRenderer({ antialias: true });
+      lockerPreviewRenderer.setSize(w, h);
+      host.innerHTML = '';
+      host.appendChild(lockerPreviewRenderer.domElement);
+
+      lockerPreviewScene.add(new THREE.AmbientLight(0xffffff, 1.2));
+      const dLight = new THREE.DirectionalLight(0x6ee7b7, 1.1);
+      dLight.position.set(2, 4, 3);
+      lockerPreviewScene.add(dLight);
+
+      function renderLockerLoop() {
+        requestAnimationFrame(renderLockerLoop);
+        if (lockerPreviewGroup) lockerPreviewGroup.rotation.y += 0.015;
+        lockerPreviewRenderer.render(lockerPreviewScene, lockerPreviewCam);
+      }
+      renderLockerLoop();
+    }
+
+    function refreshLockerPreviewAvatar() {
+      if (!lockerPreviewScene) return;
+      if (lockerPreviewGroup) lockerPreviewScene.remove(lockerPreviewGroup);
+      const created = createChibiAvatar3D(appState.profile);
+      lockerPreviewGroup = created.root;
+      if (lockerPreviewGroup.nameSprite) lockerPreviewGroup.nameSprite.visible = false;
+      lockerPreviewScene.add(lockerPreviewGroup);
+
+      const summary = document.getElementById('lockerEquippedSummary');
+      if (summary) {
+        const accObj = ACCESSORY_CATALOG.find((a) => a.id === appState.profile.accessory) || ACCESSORY_CATALOG[0];
+        summary.innerHTML = '💇 Tóc: <b class="text-white">' + escapeText(appState.profile.hairStyle) + '</b><br>' +
+          '👕 Áo: <b class="text-white">' + escapeText(appState.profile.shirtCut) + '</b><br>' +
+          '👖 Quần/Váy: <b class="text-white">' + escapeText(appState.profile.pantsCut) + '</b><br>' +
+          '🎭 Phụ kiện: <b class="text-emerald-300">' + escapeText(accObj.icon + ' ' + accObj.name) + '</b>';
+      }
+    }
+
+    window.openCharacterLockerModal = function() {
+      document.getElementById('characterLockerModal').style.display = 'flex';
+      initLockerPreview3D();
+      refreshLockerPreviewAvatar();
+      renderLockerGrid();
+    };
+
+    window.closeCharacterLockerModal = function() {
+      document.getElementById('characterLockerModal').style.display = 'none';
+    };
+
+    window.switchLockerTab = function(tab) {
+      appState.lockerTab = tab;
+      const map = { hair: 'lockerTabHair', apparel: 'lockerTabApparel', accessory: 'lockerTabAccessory' };
+      Object.entries(map).forEach(([k, id]) => {
+        const btn = document.getElementById(id);
+        if (!btn) return;
+        btn.className = (k === tab)
+          ? 'px-3 py-1.5 rounded-xl bg-emerald-500 text-black'
+          : 'px-3 py-1.5 rounded-xl bg-white/10 text-stone-200 hover:bg-white/15';
+      });
+      renderLockerGrid();
+    };
+
+    function renderLockerGrid() {
+      const grid = document.getElementById('lockerItemsGrid');
+      if (!grid) return;
+      const owned = appState.profile.ownedItems || [];
+      const tab = appState.lockerTab;
+      const cards = [];
+
+      if (tab === 'hair') {
+        owned.forEach((key) => {
+          if (!key.startsWith('hair_')) return;
+          const id = key.slice(5);
+          const item = OUTFIT_CATALOG.find((o) => o.id === id);
+          if (!item) return;
+          const equipped = appState.profile.hairColor === item.hairColor && appState.profile.hairStyle === item.hairStyle;
+          cards.push('<div class="p-3 rounded-2xl bg-white/5 border ' + (equipped ? 'border-emerald-400' : 'border-white/10') + ' flex flex-col justify-between gap-2">' +
+            '<div><div class="text-[10px] font-bold text-emerald-300">Tóc • ' + escapeText(item.hairStyle) + '</div>' +
+            '<div class="text-xs font-extrabold text-white mt-1">' + escapeText(item.name) + '</div></div>' +
+            '<button type="button" onclick="equipFromLocker(\'hair\', \'' + item.id + '\')" class="w-full py-1.5 rounded-xl text-[11px] font-extrabold ' + (equipped ? 'bg-emerald-500 text-black' : 'bg-white/15 text-white hover:bg-white/25') + '">' +
+            (equipped ? 'Đang đội' : 'Đội tóc này') + '</button></div>');
+        });
+      } else if (tab === 'apparel') {
+        owned.forEach((key) => {
+          if (!key.startsWith('shirt_') && !key.startsWith('pants_')) return;
+          const isShirt = key.startsWith('shirt_');
+          const id = key.slice(6);
+          const item = OUTFIT_CATALOG.find((o) => o.id === id);
+          if (!item) return;
+          const equipped = isShirt
+            ? (appState.profile.shirtColor === item.shirtColor && appState.profile.shirtCut === item.shirtCut)
+            : (appState.profile.pantsColor === item.pantsColor && appState.profile.pantsCut === item.pantsCut);
+          cards.push('<div class="p-3 rounded-2xl bg-white/5 border ' + (equipped ? 'border-emerald-400' : 'border-white/10') + ' flex flex-col justify-between gap-2">' +
+            '<div><div class="text-[10px] font-bold text-emerald-300">' + (isShirt ? 'Áo • ' + escapeText(item.shirtCut) : 'Quần/Váy • ' + escapeText(item.pantsCut)) + '</div>' +
+            '<div class="text-xs font-extrabold text-white mt-1">' + escapeText(item.name) + '</div></div>' +
+            '<button type="button" onclick="equipFromLocker(\'' + (isShirt ? 'shirt' : 'pants') + '\', \'' + item.id + '\')" class="w-full py-1.5 rounded-xl text-[11px] font-extrabold ' + (equipped ? 'bg-emerald-500 text-black' : 'bg-white/15 text-white hover:bg-white/25') + '">' +
+            (equipped ? 'Đang mặc' : 'Mặc ngay') + '</button></div>');
+        });
+      } else {
+        ACCESSORY_CATALOG.forEach((acc) => {
+          if (!owned.includes(acc.id)) return;
+          const equipped = appState.profile.accessory === acc.id;
+          cards.push('<div class="p-3 rounded-2xl bg-white/5 border ' + (equipped ? 'border-emerald-400' : 'border-white/10') + ' flex flex-col justify-between gap-2">' +
+            '<div><div class="text-lg">' + acc.icon + '</div>' +
+            '<div class="text-xs font-extrabold text-white mt-1">' + escapeText(acc.name) + '</div></div>' +
+            '<button type="button" onclick="equipFromLocker(\'accessory\', \'' + acc.id + '\')" class="w-full py-1.5 rounded-xl text-[11px] font-extrabold ' + (equipped ? 'bg-emerald-500 text-black' : 'bg-white/15 text-white hover:bg-white/25') + '">' +
+            (equipped ? 'Đang đeo' : 'Đeo ngay') + '</button></div>');
+        });
+      }
+
+      grid.innerHTML = cards.length ? cards.join('') : '<div class="col-span-full text-stone-400 text-xs">Chưa có món đồ nào trong mục này. Bấm "Mua Thêm Đồ" để mở Shop!</div>';
+    }
+
+    window.equipFromLocker = async function(partType, itemId) {
+      if (partType === 'accessory') {
+        const acc = ACCESSORY_CATALOG.find((a) => a.id === itemId);
+        if (!acc) return;
+        appState.profile.accessory = acc.id;
+      } else {
+        const item = OUTFIT_CATALOG.find((o) => o.id === itemId);
+        if (!item) return;
+        if (partType === 'hair') {
+          appState.profile.hairColor = item.hairColor;
+          appState.profile.hairStyle = item.hairStyle;
+        } else if (partType === 'shirt') {
+          appState.profile.shirtColor = item.shirtColor;
+          appState.profile.shirtTrim = item.shirtTrim;
+          appState.profile.shirtCut = item.shirtCut;
+          document.getElementById('headerProfileSwatch').style.backgroundColor = item.shirtColor;
+        } else if (partType === 'pants') {
+          appState.profile.pantsColor = item.pantsColor;
+          appState.profile.pantsCut = item.pantsCut;
+        }
+      }
+      refreshLockerPreviewAvatar();
+      renderLockerGrid();
+      await publishPresenceToRTDB();
+      showToast('🎒 Đã đổi trang bị trong Kho Đồ!');
+    };
+
+    // Shop 20 bộ đồ & 30 phụ kiện + Preview 3D
+    let shopPreviewScene, shopPreviewCam, shopPreviewRenderer, shopPreviewGroup;
+
+    function initShopPreview3D() {
+      const host = document.getElementById('shopAvatarPreviewHost');
+      if (!host || shopPreviewRenderer) return;
+      const w = host.clientWidth || 260;
+      const h = host.clientHeight || 220;
+      shopPreviewScene = new THREE.Scene();
+      shopPreviewScene.background = new THREE.Color(0x0e0a16);
+      shopPreviewCam = new THREE.PerspectiveCamera(45, w / h, 0.1, 30);
+      shopPreviewCam.position.set(0, 1.2, 2.8);
+      shopPreviewCam.lookAt(0, 0.85, 0);
+
+      shopPreviewRenderer = new THREE.WebGLRenderer({ antialias: true });
+      shopPreviewRenderer.setSize(w, h);
+      host.innerHTML = '';
+      host.appendChild(shopPreviewRenderer.domElement);
+
+      shopPreviewScene.add(new THREE.AmbientLight(0xffffff, 1.2));
+      const dLight = new THREE.DirectionalLight(0xfde68a, 1.1);
+      dLight.position.set(2, 4, 3);
+      shopPreviewScene.add(dLight);
+
+      function renderPreviewLoop() {
+        requestAnimationFrame(renderPreviewLoop);
+        if (shopPreviewGroup) shopPreviewGroup.rotation.y += 0.015;
+        shopPreviewRenderer.render(shopPreviewScene, shopPreviewCam);
+      }
+      renderPreviewLoop();
+    }
+
+    function refreshShopPreviewAvatar() {
+      if (!shopPreviewScene) return;
+      if (shopPreviewGroup) shopPreviewScene.remove(shopPreviewGroup);
+      const created = createChibiAvatar3D(appState.profile);
+      shopPreviewGroup = created.root;
+      if (shopPreviewGroup.nameSprite) shopPreviewGroup.nameSprite.visible = false;
+      shopPreviewScene.add(shopPreviewGroup);
+
+      const summary = document.getElementById('shopEquippedSummary');
+      if (summary) {
+        const accObj = ACCESSORY_CATALOG.find((a) => a.id === appState.profile.accessory) || ACCESSORY_CATALOG[0];
+        summary.innerHTML = `
+          <div>👕 Áo: <b class="text-white">${escapeText(appState.profile.shirtCut)}</b></div>
+          <div>👖 Quần/Váy: <b class="text-white">${escapeText(appState.profile.pantsCut)}</b></div>
+          <div>💇 Tóc: <b class="text-white">${escapeText(appState.profile.hairStyle)}</b></div>
+          <div>🎭 Phụ kiện: <b class="text-fuchsia-300">${escapeText(accObj.icon)} ${escapeText(accObj.name)}</b></div>
+        `;
+      }
+    }
+
+    window.openFashionShopModal = function() {
+      updateCoinDisplays();
+      document.getElementById('fashionShopModal').style.display = 'flex';
+      initShopPreview3D();
+      refreshShopPreviewAvatar();
+      renderShopGrid();
+    };
+    window.closeFashionShopModal = function() {
+      document.getElementById('fashionShopModal').style.display = 'none';
+    };
+    window.switchShopCategory = function(cat) {
+      appState.shopCategory = cat;
+      const tabs = {
+        shirt: 'shopTabShirt',
+        pants: 'shopTabPants',
+        hair: 'shopTabHair',
+        accessory: 'shopTabAccessory'
+      };
+      Object.entries(tabs).forEach(([k, id]) => {
+        const btn = document.getElementById(id);
+        if (!btn) return;
+        btn.className = (k === cat)
+          ? 'px-3 py-1.5 rounded-xl bg-fuchsia-500 text-white'
+          : 'px-3 py-1.5 rounded-xl bg-white/10 text-stone-200 hover:bg-white/15';
+      });
+      renderShopGrid();
+    };
+
+    function renderShopGrid() {
+      const grid = document.getElementById('shopCatalogGrid');
+      if (!grid) return;
+      const cat = appState.shopCategory;
+
+      if (cat === 'accessory') {
+        grid.innerHTML = ACCESSORY_CATALOG.map((item) => {
+          const owned = appState.profile.ownedItems.includes(item.id);
+          const equipped = appState.profile.accessory === item.id;
+          return `<div class="p-3 rounded-2xl bg-white/5 border ${equipped ? 'border-fuchsia-400' : 'border-white/10'} flex flex-col justify-between gap-2">
+            <div>
+              <div class="text-xl">${item.icon}</div>
+              <div class="text-xs font-extrabold text-white mt-1">${escapeText(item.name)}</div>
+              <div class="text-[11px] text-amber-300 font-bold">${item.price === 0 ? 'Miễn phí' : item.price + ' Xu'}</div>
+            </div>
+            <button type="button" onclick="selectAccessoryItem('${item.id}')"
+                    class="w-full py-1.5 rounded-xl text-[11px] font-extrabold ${equipped ? 'bg-emerald-500 text-black' : (owned ? 'bg-white/15 text-white' : 'bg-fuchsia-500 hover:bg-fuchsia-400 text-white')}">
+              ${equipped ? 'Đang đeo' : (owned ? 'Đeo ngay' : 'Mua ' + item.price + ' Xu')}
+            </button>
+          </div>`;
+        }).join('');
+        return;
+      }
+
+      const price = cat === 'hair' ? 200 : 300;
+      grid.innerHTML = OUTFIT_CATALOG.map((item) => {
+        const key = `${cat}_${item.id}`;
+        const owned = appState.profile.ownedItems.includes(key);
+        const equipped = (cat === 'shirt' && appState.profile.shirtColor === item.shirtColor && appState.profile.shirtCut === item.shirtCut)
+          || (cat === 'pants' && appState.profile.pantsColor === item.pantsColor && appState.profile.pantsCut === item.pantsCut)
+          || (cat === 'hair' && appState.profile.hairColor === item.hairColor && appState.profile.hairStyle === item.hairStyle);
+
+        return `<div class="p-3 rounded-2xl bg-white/5 border ${equipped ? 'border-fuchsia-400' : 'border-white/10'} flex flex-col justify-between gap-2">
+          <div>
+            <div class="flex items-center justify-between">
+              <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-white/10 text-fuchsia-200">${escapeText(item.tag)}</span>
+              <span class="text-[11px] font-extrabold text-amber-300">${price} Xu</span>
+            </div>
+            <div class="text-xs font-extrabold text-white mt-1.5">${escapeText(item.name)}</div>
+            <div class="flex items-center gap-1.5 mt-1.5">
+              <span class="w-4 h-4 rounded-full border border-white/25" style="background:${cat === 'shirt' ? item.shirtColor : (cat === 'pants' ? item.pantsColor : item.hairColor)}"></span>
+              <span class="text-[10px] text-stone-400">${cat === 'shirt' ? item.shirtCut : (cat === 'pants' ? item.pantsCut : item.hairStyle)}</span>
+            </div>
+          </div>
+          <button type="button" onclick="selectOutfitPart('${cat}', '${item.id}', ${price})"
+                  class="w-full py-1.5 rounded-xl text-[11px] font-extrabold ${equipped ? 'bg-emerald-500 text-black' : (owned ? 'bg-white/15 text-white' : 'bg-fuchsia-500 hover:bg-fuchsia-400 text-white')}">
+            ${equipped ? 'Đang mặc' : (owned ? 'Mặc ngay' : 'Mua ' + price + ' Xu')}
+          </button>
+        </div>`;
+      }).join('');
+    }
+
+    window.selectOutfitPart = async function(cat, itemId, price) {
+      const item = OUTFIT_CATALOG.find((x) => x.id === itemId);
+      if (!item) return;
+      const key = `${cat}_${itemId}`;
+      if (!appState.profile.ownedItems.includes(key)) {
+        if (appState.profile.coins < price) {
+          showToast('Không đủ Xu! Hãy lên sân khấu nhảy để kiếm thêm Xu.');
+          return;
+        }
+        appState.profile.coins -= price;
+        appState.profile.ownedItems.push(key);
+        updateCoinDisplays();
+      }
+      if (cat === 'shirt') {
+        appState.profile.shirtColor = item.shirtColor;
+        appState.profile.shirtTrim = item.shirtTrim;
+        appState.profile.shirtCut = item.shirtCut;
+        document.getElementById('headerProfileSwatch').style.backgroundColor = item.shirtColor;
+      } else if (cat === 'pants') {
+        appState.profile.pantsColor = item.pantsColor;
+        appState.profile.pantsCut = item.pantsCut;
+      } else if (cat === 'hair') {
+        appState.profile.hairColor = item.hairColor;
+        appState.profile.hairStyle = item.hairStyle;
+      }
+      refreshShopPreviewAvatar();
+      renderShopGrid();
+      await publishPresenceToRTDB();
+      showToast(`✨ Đã trang bị ${item.name} (đã lưu vào Kho Đồ)!`);
+    };
+
+    window.selectAccessoryItem = async function(accId) {
+      const item = ACCESSORY_CATALOG.find((x) => x.id === accId);
+      if (!item) return;
+      if (!appState.profile.ownedItems.includes(accId)) {
+        if (appState.profile.coins < item.price) {
+          showToast('Không đủ Xu để mua phụ kiện này!');
+          return;
+        }
+        appState.profile.coins -= item.price;
+        appState.profile.ownedItems.push(accId);
+        updateCoinDisplays();
+      }
+      appState.profile.accessory = accId;
+      refreshShopPreviewAvatar();
+      renderShopGrid();
+      await publishPresenceToRTDB();
+      showToast(`🎭 Đã đeo phụ kiện ${item.name} (đã lưu vào Kho Đồ)!`);
+    };
+
+    // Sân khấu nhảy + trả góc nhìn & tương tác người khác ngay khi rời
+    window.joinOrStartStageDanceQuest = async function() {
+      if (appState.profile.caged) {
+        showToast('🐕 Đang bị nhốt trong chuồng chó không thể lên sân khấu!');
+        return;
+      }
+      const activeDancers = Object.values(appState.usersInRoom).filter((u) => u.action === 'stage_dance' && u.uid !== appState.profile.uid).length;
+      if (activeDancers >= 5) {
+        showToast('Sân khấu đã đủ tối đa 5 người nhảy!');
+        return;
+      }
+      if (appState.profile.karaokeEcho) {
+        stopKaraokeEchoEffect();
+      }
+      appState.seatScreenPriority = false;
+      appState.profile.action = 'stage_dance';
+      appState.profile.seated = false;
+      appState.profile.actionEndsAt = Date.now() + 30000;
+      refreshSeatedHudBar();
+      document.getElementById('stageDanceControlBar').style.display = 'flex';
+      await publishPresenceToRTDB();
+      showToast('💃 Bạn đã lên sân khấu trước màn hình! Bấm đổi điệu nhảy để nhận +10 Xu mỗi lần!');
+    };
+
+    window.switchStageDanceStyle = async function(styleKey) {
+      const names = {
+        pop: 'Sôi Động',
+        roll: 'Lăn Lộn',
+        hiphop: 'Hiphop',
+        headspin: 'Xoay Đầu',
+        hype: 'Bùng Nổ'
+      };
+      appState.profile.action = 'stage_dance';
+      appState.profile.danceStyle = styleKey;
+      appState.profile.actionEndsAt = Date.now() + 30000;
+      appState.profile.danceStyleSwitches = Number(appState.profile.danceStyleSwitches || 0) + 1;
+      appState.profile.coins = Number(appState.profile.coins || 0) + 10;
+      updateCoinDisplays();
+      await publishPresenceToRTDB();
+      showToast(`💃 Đổi sang "${names[styleKey] || styleKey}" • +10 Xu!`);
+    };
+
+    window.finishOrLeaveStageDance = async function() {
+      const bonus = 100 + Number(appState.profile.danceStyleSwitches || 0) * 10;
+      appState.profile.coins = Number(appState.profile.coins || 0) + bonus;
+      appState.profile.action = 'idle';
+      appState.profile.actionEndsAt = 0;
+      appState.profile.actionTargetUid = '';
+      appState.profile.danceStyleSwitches = 0;
+      appState.seatScreenPriority = false;
+      document.getElementById('stageDanceControlBar').style.display = 'none';
+      const myNode = character3DMeshes[appState.profile.uid];
+      if (myNode) {
+        const exitPos = resolveWalkablePosition(myNode.root.position.x, -5.8);
+        appState.profile.seated = false;
+        appState.profile.freeX = exitPos.x;
+        appState.profile.freeZ = exitPos.z;
+        lastCameraTargetPos = new THREE.Vector3(exitPos.x, exitPos.groundY + 1.4, exitPos.z);
+        controls.target.copy(lastCameraTargetPos);
+        camera.position.copy(lastCameraTargetPos).add(thirdPersonOffset);
+      }
+      updateCoinDisplays();
+      refreshSeatedHudBar();
+      await publishPresenceToRTDB();
+      showToast(`🎉 Hoàn thành nhảy sân khấu & nhận +${bonus} Xu! Góc nhìn và tương tác đã sẵn sàng.`);
+    };
+
+    // Tương tác giữa 2 nhân vật
+    window.openPeerInteractionMenu = function(peerUser) {
+      appState.selectedPeer = peerUser;
+      document.getElementById('peerMenuTitle').textContent = `Tương tác với ${peerUser.name}`;
+      document.getElementById('peerMenuSubtitle').textContent = `Mã #${peerUser.shortId} • Hãy lại gần nhau trước khi tương tác`;
+      document.getElementById('peerInteractionMenu').style.display = 'block';
+    };
+
+    window.closePeerInteractionMenu = function() {
+      appState.selectedPeer = null;
+      document.getElementById('peerInteractionMenu').style.display = 'none';
+    };
+
+    window.performSoloAction = async function(act) {
+      if (appState.profile.caged) {
+        showToast('🐕 Đang bị nhốt trong chuồng chó!');
+        return;
+      }
+      appState.profile.action = act;
+      appState.profile.actionTargetUid = '';
+      appState.profile.actionEndsAt = Date.now() + 3500;
+      await publishPresenceToRTDB();
+    };
+
+    function findAdjacentEmptySeat(currentSeatId) {
+      const taken = new Set(Object.values(appState.usersInRoom).map((u) => u.seatId));
+      const idx = SEAT_ROWS.indexOf(currentSeatId?.[0] || 'C');
+      const col = parseInt(currentSeatId?.slice(1) || '5', 10);
+      for (const dCol of [-1, 1, -2, 2]) {
+        const nextCol = col + dCol;
+        if (nextCol >= 1 && nextCol <= SEAT_COLS) {
+          const cand = `${SEAT_ROWS[Math.max(0, idx)]}${String(nextCol).padStart(2, '0')}`;
+          if (!taken.has(cand)) return cand;
+        }
+      }
+      return currentSeatId || 'C05';
+    }
+
+    window.triggerDualCharacterAction = async function(type) {
+      const target = appState.selectedPeer;
+      closePeerInteractionMenu();
+      if (!target) return;
+
+      if (appState.profile.caged) {
+        showToast('🐕 Đang ở trong chuồng chó không thể tương tác!');
+        return;
+      }
+      if (appState.profile.stunnedUntil && appState.profile.stunnedUntil > Date.now()) {
+        showToast('💫 Bạn đang choáng sau cú gõ búa!');
+        return;
+      }
+
+      const myNode = character3DMeshes[appState.profile.uid];
+      const targetNode = character3DMeshes[target.uid];
+      const dist = (myNode && targetNode) ? myNode.root.position.distanceTo(targetNode.root.position) : 999;
+
+      if (dist > 3.6) {
+        showToast(`📏 Hãy đi lại gần ${target.name} hơn trước khi tương tác!`);
+        return;
+      }
+
+      const now = Date.now();
+      if (type === 'handshake') {
+        appState.profile.action = 'handshake';
+        appState.profile.actionTargetUid = target.uid;
+        appState.profile.actionEndsAt = now + 4000;
+        await publishPresenceToRTDB();
+        if (dbConnected && rtdb) {
+          await update(ref(rtdb, `rooms/${appState.roomId}/users/${target.uid}`), {
+            action: 'handshake',
+            actionTargetUid: appState.profile.uid,
+            actionEndsAt: now + 4000
+          }).catch(() => {});
+        }
+        await pushSystemNotice(`🤝 ${appState.profile.name} bắt tay với ${target.name}!`);
+      } else if (type === 'wave_at') {
+        appState.profile.action = 'wave_at';
+        appState.profile.actionTargetUid = target.uid;
+        appState.profile.actionEndsAt = now + 3500;
+        await publishPresenceToRTDB();
+        await pushSystemNotice(`🙋 ${appState.profile.name} giơ tay chào ${target.name}!`);
+      } else if (type === 'punch') {
+        appState.profile.action = 'punch';
+        appState.profile.actionTargetUid = target.uid;
+        appState.profile.actionEndsAt = now + 2000;
+        await publishPresenceToRTDB();
+        const nextSeat = target.caged ? target.seatId : findAdjacentEmptySeat(target.seatId);
+        if (dbConnected && rtdb) {
+          await update(ref(rtdb, `rooms/${appState.roomId}/users/${target.uid}`), {
+            seatId: nextSeat,
+            seated: true,
+            action: 'knocked_back',
+            actionTargetUid: appState.profile.uid,
+            actionEndsAt: now + 2500
+          }).catch(() => {});
+        }
+        await pushSystemNotice(`🥊 ${appState.profile.name} đấm ${target.name} bay văng sang ghế ${nextSeat}!`);
+      } else if (type === 'giant_hammer') {
+        appState.profile.action = 'giant_hammer';
+        appState.profile.actionTargetUid = target.uid;
+        appState.profile.actionEndsAt = now + 1800;
+        await publishPresenceToRTDB();
+        if (dbConnected && rtdb) {
+          await update(ref(rtdb, `rooms/${appState.roomId}/users/${target.uid}`), {
+            stunnedUntil: now + 4000,
+            action: 'stunned',
+            actionEndsAt: now + 4000
+          }).catch(() => {});
+        }
+        await pushSystemNotice(`🔨 ${appState.profile.name} dùng búa đầu siêu to gõ ${target.name} choáng đứng hình 4 giây!`);
+      } else if (type === 'kiss') {
+        if (dbConnected && rtdb) {
+          await set(ref(rtdb, `rooms/${appState.roomId}/kissRequests/${target.uid}`), {
+            fromUid: appState.profile.uid,
+            fromName: appState.profile.name,
+            fromShortId: appState.profile.shortId,
+            toUid: target.uid,
+            createdAt: now
+          }).catch(() => {});
+        }
+        showToast(`💌 Đã gửi lời mời hôn tới ${target.name}, đang chờ phản hồi...`);
+      }
+    };
+
+    window.respondKissConsent = async function(accepted) {
+      const req = appState.pendingKissRequest;
+      document.getElementById('kissConsentPromptModal').style.display = 'none';
+      appState.pendingKissRequest = null;
+      if (!req) return;
+      if (dbConnected && rtdb) {
+        await remove(ref(rtdb, `rooms/${appState.roomId}/kissRequests/${appState.profile.uid}`)).catch(() => {});
+      }
+      if (!accepted) {
+        showToast(`Bạn đã từ chối lời mời hôn từ ${req.fromName}.`);
+        return;
+      }
+      const now = Date.now();
+      appState.profile.action = 'kiss';
+      appState.profile.actionTargetUid = req.fromUid;
+      appState.profile.actionEndsAt = now + 4000;
+      await publishPresenceToRTDB();
+      if (dbConnected && rtdb) {
+        await update(ref(rtdb, `rooms/${appState.roomId}/users/${req.fromUid}`), {
+          action: 'kiss',
+          actionTargetUid: appState.profile.uid,
+          actionEndsAt: now + 4000
+        }).catch(() => {});
+      }
+      await pushSystemNotice(`💋 ${req.fromName} và ${appState.profile.name} đã đồng ý hôn nhau!`);
+    };
+
+    // WebRTC Voice Chat + Karaoke Echo
+    let voiceAudioCtx = null;
+    let voiceMicSource = null;
+    let voiceDryGain = null;
+    let voiceDelayNode = null;
+    let voiceFeedbackGain = null;
+    let voiceWetGain = null;
+    let voiceBroadcastDest = null;
+    let voiceLocalMonitorGain = null;
+    let voiceAnalyser = null;
+    let micLevelRafId = null;
+
+    function unlockAllRemoteAudios() {
+      if (voiceAudioCtx && voiceAudioCtx.state === 'suspended') {
+        voiceAudioCtx.resume().catch(() => {});
+      }
+      Object.values(appState.voice.remoteAudios || {}).forEach((el) => {
+        if (el && el.paused && el.srcObject) {
+          el.play().catch(() => {});
+        }
+      });
+    }
+
+    ['pointerdown', 'keydown', 'touchstart'].forEach((evtName) => {
+      window.addEventListener(evtName, unlockAllRemoteAudios, { passive: true });
+    });
+
+    function startMicLevelMeter() {
+      cancelAnimationFrame(micLevelRafId);
+      const btn = document.getElementById('micMuteBtn');
+      const dataArr = voiceAnalyser ? new Uint8Array(voiceAnalyser.frequencyBinCount) : null;
+
+      function tickMeter() {
+        micLevelRafId = requestAnimationFrame(tickMeter);
+        if (!btn || !appState.voice.active || appState.voice.muted || !voiceAnalyser || !dataArr) return;
+        voiceAnalyser.getByteFrequencyData(dataArr);
+        let sum = 0;
+        for (let i = 0; i < 24; i++) sum += dataArr[i];
+        const avg = sum / 24;
+        const scale = avg > 12 ? 1 + Math.min(0.08, (avg - 12) / 600) : 1;
+        btn.style.transform = `scale(${scale.toFixed(3)})`;
+      }
+      tickMeter();
+    }
+
+    function setupVoiceAudioPipeline(rawStream) {
+      try {
+        const Ctx = window.AudioContext || window.webkitAudioContext;
+        if (!voiceAudioCtx) voiceAudioCtx = new Ctx();
+        if (voiceAudioCtx.state === 'suspended') {
+          voiceAudioCtx.resume().catch(() => {});
+        }
+        if (voiceMicSource) {
+          try { voiceMicSource.disconnect(); } catch (_) {}
+        }
+
+        voiceMicSource = voiceAudioCtx.createMediaStreamSource(rawStream);
+        voiceAnalyser = voiceAudioCtx.createAnalyser();
+        voiceAnalyser.fftSize = 64;
+        voiceMicSource.connect(voiceAnalyser);
+
+        voiceDryGain = voiceAudioCtx.createGain();
+        voiceDryGain.gain.value = 1.0;
+
+        voiceDelayNode = voiceAudioCtx.createDelay(1.0);
+        voiceDelayNode.delayTime.value = 0.23;
+
+        voiceFeedbackGain = voiceAudioCtx.createGain();
+        voiceFeedbackGain.gain.value = 0.42;
+
+        voiceWetGain = voiceAudioCtx.createGain();
+        voiceWetGain.gain.value = appState.profile.karaokeEcho ? 0.65 : 0.0;
+
+        voiceLocalMonitorGain = voiceAudioCtx.createGain();
+        voiceLocalMonitorGain.gain.value = appState.profile.karaokeEcho ? 0.25 : 0.0;
+
+        voiceBroadcastDest = voiceAudioCtx.createMediaStreamDestination();
+
+        voiceMicSource.connect(voiceDryGain);
+        voiceDryGain.connect(voiceBroadcastDest);
+
+        voiceMicSource.connect(voiceDelayNode);
+        voiceDelayNode.connect(voiceFeedbackGain);
+        voiceFeedbackGain.connect(voiceDelayNode);
+        voiceDelayNode.connect(voiceWetGain);
+        voiceWetGain.connect(voiceBroadcastDest);
+        voiceWetGain.connect(voiceLocalMonitorGain);
+        voiceLocalMonitorGain.connect(voiceAudioCtx.destination);
+
+        const processedTracks = voiceBroadcastDest.stream.getAudioTracks();
+        appState.voice.localStream = processedTracks.length > 0 ? voiceBroadcastDest.stream : rawStream;
+        startMicLevelMeter();
+      } catch (err) {
+        console.warn('Fallback dùng trực tiếp luồng micro thô:', err);
+        appState.voice.localStream = rawStream;
+      }
+
+      appState.voice.localStream.getAudioTracks().forEach((t) => {
+        t.enabled = !appState.voice.muted;
+      });
+    }
+
+    function setKaraokeEchoRouting(enabled) {
+      appState.profile.karaokeEcho = Boolean(enabled);
+      const micBtn = document.getElementById('micMuteBtn');
+      if (micBtn) {
+        micBtn.classList.toggle('karaoke-ring', appState.profile.karaokeEcho);
+      }
+      if (voiceAudioCtx && voiceWetGain && voiceLocalMonitorGain) {
+        if (voiceAudioCtx.state === 'suspended') {
+          voiceAudioCtx.resume().catch(() => {});
+        }
+        const now = voiceAudioCtx.currentTime;
+        voiceWetGain.gain.setTargetAtTime(appState.profile.karaokeEcho ? 0.68 : 0.0, now, 0.02);
+        voiceLocalMonitorGain.gain.setTargetAtTime(appState.profile.karaokeEcho ? 0.25 : 0.0, now, 0.02);
+      }
+    }
+
+    function stopKaraokeEchoEffect() {
+      if (!appState.profile.karaokeEcho) return;
+      setKaraokeEchoRouting(false);
+    }
+
+    async function enableKaraokeEchoEffect() {
+      if (!appState.voice.active || !appState.voice.localStream) {
+        await joinDirectMicrophone();
+      }
+      if (!appState.voice.localStream) return;
+      if (appState.voice.muted) {
+        appState.voice.muted = false;
+        appState.voice.localStream.getAudioTracks().forEach((t) => { t.enabled = true; });
+        const icon = document.getElementById('micMuteIcon');
+        const text = document.getElementById('micMuteText');
+        const btn = document.getElementById('micMuteBtn');
+        if (icon) icon.textContent = '🎙️';
+        if (text) text.textContent = 'Mic Bật';
+        if (btn) btn.className = 'flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-emerald-500 text-black text-xs font-extrabold speaking-ring transition';
+      }
+      setKaraokeEchoRouting(true);
+      await pushSystemNotice(`🎤 ${appState.profile.name} đang hát Karaoke Echo trên sân khấu!`);
+      showToast('🎤 Đã bật Echo Karaoke — cả rạp đều nghe rõ giọng hát vang của bạn!');
+    }
+
+    async function toggleStageKaraokeEcho() {
+      if (appState.profile.karaokeEcho) {
+        stopKaraokeEchoEffect();
+        showToast('Đã tắt Echo Karaoke.');
+        await publishPresenceToRTDB();
+      } else {
+        await enableKaraokeEchoEffect();
+        await publishPresenceToRTDB();
+      }
+    }
+
+    const RTC_CONFIG = {
+      iceServers: [
+        { urls: 'stun:stun.l.google.com:19302' },
+        { urls: 'stun:stun1.l.google.com:19302' }
+      ]
+    };
+    const processedSignalKeys = new Set();
+
+    function ensureRemoteAudioEl(peerUid) {
+      let audioEl = appState.voice.remoteAudios[peerUid];
+      if (!audioEl) {
+        audioEl = document.createElement('audio');
+        audioEl.autoplay = true;
+        audioEl.playsInline = true;
+        document.body.appendChild(audioEl);
+        appState.voice.remoteAudios[peerUid] = audioEl;
+      }
+      const volPct = appState.voice.userVolumes[peerUid] ?? 100;
+      audioEl.volume = Math.min(1, volPct / 100);
+      audioEl.muted = volPct === 0;
+      return audioEl;
+    }
+
+    async function createPeerConnectionForUser(peerUid, isInitiator) {
+      if (!peerUid || peerUid === appState.profile.uid) return null;
+      if (appState.voice.peers[peerUid]) return appState.voice.peers[peerUid];
+
+      const pc = new RTCPeerConnection(RTC_CONFIG);
+      appState.voice.peers[peerUid] = pc;
+
+      if (appState.voice.localStream) {
+        appState.voice.localStream.getTracks().forEach((track) => {
+          pc.addTrack(track, appState.voice.localStream);
+        });
+      } else {
+        pc.addTransceiver('audio', { direction: 'sendrecv' });
+      }
+
+      pc.ontrack = (event) => {
+        const audioEl = ensureRemoteAudioEl(peerUid);
+        const stream = event.streams && event.streams[0] ? event.streams[0] : new MediaStream([event.track]);
+        audioEl.srcObject = stream;
+        audioEl.play().catch(() => {
+          showToast('🔊 Chạm vào màn hình 1 lần để bật âm thanh thoại từ thành viên khác!');
+        });
+      };
+
+      pc.onicecandidate = async (event) => {
+        if (!event.candidate || !dbConnected || !rtdb) return;
+        await push(ref(rtdb, `rooms/${appState.roomId}/voiceSignals/${peerUid}`), {
+          fromUid: appState.profile.uid,
+          type: 'candidate',
+          candidate: event.candidate.toJSON(),
+          createdAt: Date.now()
+        }).catch(() => {});
+      };
+
+      if (isInitiator && dbConnected && rtdb) {
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        await push(ref(rtdb, `rooms/${appState.roomId}/voiceSignals/${peerUid}`), {
+          fromUid: appState.profile.uid,
+          type: 'offer',
+          sdp: pc.localDescription.toJSON(),
+          createdAt: Date.now()
+        }).catch(() => {});
+      }
+
+      return pc;
+    }
+
+    async function attachLocalStreamToExistingPeers() {
+      if (!appState.voice.localStream) return;
+      const audioTrack = appState.voice.localStream.getAudioTracks()[0];
+      if (!audioTrack) return;
+
+      for (const [peerUid, pc] of Object.entries(appState.voice.peers)) {
+        const audioTransceiver = pc.getTransceivers().find((t) => t.sender && (!t.sender.track || t.sender.track.kind === 'audio'));
+        if (audioTransceiver && audioTransceiver.sender) {
+          await audioTransceiver.sender.replaceTrack(audioTrack).catch(() => {});
+          if (audioTransceiver.direction === 'recvonly') {
+            audioTransceiver.direction = 'sendrecv';
+          }
+        } else {
+          pc.addTrack(audioTrack, appState.voice.localStream);
+        }
+
+        if (dbConnected && rtdb) {
+          try {
+            const offer = await pc.createOffer();
+            await pc.setLocalDescription(offer);
+            await push(ref(rtdb, `rooms/${appState.roomId}/voiceSignals/${peerUid}`), {
+              fromUid: appState.profile.uid,
+              type: 'offer',
+              sdp: pc.localDescription.toJSON(),
+              createdAt: Date.now()
+            });
+          } catch (_) {}
+        }
+      }
+    }
+
+    async function syncVoiceConnectionsWithRoomUsers(usersMap) {
+      if (!dbConnected || !rtdb) return;
+      const activeIds = new Set(Object.keys(usersMap || {}));
+      Object.keys(appState.voice.peers).forEach((uid) => {
+        if (!activeIds.has(uid)) {
+          try { appState.voice.peers[uid].close(); } catch (_) {}
+          delete appState.voice.peers[uid];
+          if (appState.voice.remoteAudios[uid]) {
+            appState.voice.remoteAudios[uid].remove();
+            delete appState.voice.remoteAudios[uid];
+          }
+        }
+      });
+
+      const peers = Array.from(activeIds).filter((uid) => uid !== appState.profile.uid);
+      for (const peerUid of peers) {
+        if (!appState.voice.peers[peerUid] && appState.profile.uid < peerUid) {
+          await createPeerConnectionForUser(peerUid, true);
+        }
+      }
+    }
+
+    const keysDown = new Set();
+    let lastWalkSync = 0;
+
+    function openAndFocusChatInput() {
+      const body = document.getElementById('chatBodyPanel');
+      const btn = document.getElementById('chatCollapseBtn');
+      if (body && body.style.display === 'none') {
+        body.style.display = 'block';
+        if (btn) btn.textContent = 'Thu gọn';
+      }
+      const inp = document.getElementById('chatMessageInput');
+      if (inp) inp.focus();
+    }
+
+    window.addEventListener('keydown', async (e) => {
+      const tag = document.activeElement?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
+        if (e.key === 'Escape') document.activeElement.blur();
+        return;
+      }
+
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        openAndFocusChatInput();
+        return;
+      }
+
+      if (appState.profile.caged) return;
+      if (appState.profile.stunnedUntil && appState.profile.stunnedUntil > Date.now()) return;
+
+      const rawKey = typeof e.key === 'string' ? e.key.toLowerCase() : '';
+      const code = typeof e.code === 'string' ? e.code : '';
+      if (rawKey) keysDown.add(rawKey);
+
+      if (code === 'Space' || e.key === ' ') {
+        e.preventDefault();
+        if (!appState.profile.seated && spaceHopOffsetY <= 0.01) {
+          spaceHopVelY = 4.6;
+        }
+        return;
+      }
+
+      if (rawKey === 'f' || code === 'KeyF') {
+        const myNode = character3DMeshes[appState.profile.uid];
+        if (myNode && myNode.root.position.distanceTo(STAGE_MIC_POS) < 2.2) {
+          await toggleStageKaraokeEcho();
+          return;
+        }
+        if (appState.profile.seated) {
+          await standUpFromSeat();
+        } else {
+          let bestSeat = appState.profile.seatId;
+          let bestDist = Infinity;
+          Object.entries(seatWorldCoords).forEach(([code, pos]) => {
+            const d = myNode ? myNode.root.position.distanceTo(pos) : 0;
+            if (d < bestDist) { bestDist = d; bestSeat = code; }
+          });
+          await sitOnSeatByClick(bestSeat);
+        }
+      }
+    });
+
+    window.addEventListener('keyup', (e) => {
+      if (typeof e.key === 'string') {
+        keysDown.delete(e.key.toLowerCase());
+      }
+    });
+
+    const _camForwardXZ = new THREE.Vector3();
+    const _camRightXZ = new THREE.Vector3();
+    const _moveVecXZ = new THREE.Vector3();
+
+    setInterval(async () => {
+      if (appState.profile.caged) return;
+      if (appState.profile.stunnedUntil && appState.profile.stunnedUntil > Date.now()) return;
+      const tag = document.activeElement?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+
+      let fwd = 0;
+      let right = 0;
+      if (keysDown.has('w')) fwd += 1;
+      if (keysDown.has('s')) fwd -= 1;
+      if (keysDown.has('d')) right += 1;
+      if (keysDown.has('a')) right -= 1;
+
+      const dancers = Object.values(appState.usersInRoom).filter((u) => u.action === 'stage_dance').length;
+      document.getElementById('stageSlotCountText').textContent = String(dancers);
+      document.getElementById('stageDanceControlBar').style.display = (appState.profile.action === 'stage_dance') ? 'flex' : 'none';
+
+      if (fwd === 0 && right === 0) return;
+
+      if (appState.profile.action === 'stage_dance') {
+        appState.profile.action = 'idle';
+        appState.profile.actionEndsAt = 0;
+        document.getElementById('stageDanceControlBar').style.display = 'none';
+      }
+
+      camera.getWorldDirection(_camForwardXZ);
+      _camForwardXZ.y = 0;
+      if (_camForwardXZ.lengthSq() < 1e-6) _camForwardXZ.set(0, 0, -1);
+      _camForwardXZ.normalize();
+
+      _camRightXZ.crossVectors(_camForwardXZ, camera.up).normalize();
+
+      _moveVecXZ.set(0, 0, 0)
+        .addScaledVector(_camForwardXZ, fwd)
+        .addScaledVector(_camRightXZ, right);
+      if (_moveVecXZ.lengthSq() > 1e-6) _moveVecXZ.normalize();
+
+      const myNode = character3DMeshes[appState.profile.uid];
+      const cur = myNode ? myNode.root.position : new THREE.Vector3(0, 0.02, 1.5);
+      const step = 0.34;
+      const resolved = resolveWalkablePosition(cur.x + _moveVecXZ.x * step, cur.z + _moveVecXZ.z * step);
+      const nyaw = Math.atan2(_moveVecXZ.x, _moveVecXZ.z);
+
+      const distToMicAfterStep = Math.hypot(resolved.x - STAGE_MIC_POS.x, resolved.z - STAGE_MIC_POS.z);
+      if (appState.profile.karaokeEcho && distToMicAfterStep > 2.35) {
+        stopKaraokeEchoEffect();
+        showToast('🎤 Bạn đã rời khu vực micro sân khấu — đã tự động tắt Echo.');
+      }
+
+      appState.seatScreenPriority = false;
+      appState.profile.seated = false;
+      appState.profile.freeX = resolved.x;
+      appState.profile.freeZ = resolved.z;
+      appState.profile.yaw = nyaw;
+      refreshSeatedHudBar();
+      if (myNode) {
+        myNode.targetPos = new THREE.Vector3(resolved.x, resolved.groundY + 0.02, resolved.z);
+      }
+
+      const now = Date.now();
+      if (now - lastWalkSync > 160) {
+        lastWalkSync = now;
+        await publishPresenceToRTDB();
+      }
+    }, 55);
+
+    window.toggleDirectMicrophone = async function() {
+      unlockAllRemoteAudios();
+      if (appState.voice.adminMuted && !appState.isAdmin) {
+        showToast('🔇 Micro của bạn đang bị ADMIN tắt!');
+        return;
+      }
+      if (!appState.voice.active) {
+        await joinDirectMicrophone();
+      } else {
+        appState.voice.muted = !appState.voice.muted;
+        if (appState.voice.localStream) {
+          appState.voice.localStream.getAudioTracks().forEach((t) => { t.enabled = !appState.voice.muted; });
+        }
+        if (appState.voice.rawMicStream) {
+          appState.voice.rawMicStream.getAudioTracks().forEach((t) => { t.enabled = !appState.voice.muted; });
+        }
+        const icon = document.getElementById('micMuteIcon');
+        const text = document.getElementById('micMuteText');
+        const btn = document.getElementById('micMuteBtn');
+        if (appState.voice.muted) {
+          icon.textContent = '🔇';
+          text.textContent = 'Mic Tắt';
+          btn.style.transform = 'scale(1)';
+          btn.className = 'flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-rose-600/25 hover:bg-rose-600/40 border border-rose-400/45 text-rose-200 text-xs font-extrabold transition';
+        } else {
+          icon.textContent = '🎙️';
+          text.textContent = 'Mic Bật';
+          btn.className = 'flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-emerald-500 text-black text-xs font-extrabold speaking-ring transition';
+        }
+        appState.profile.speaking = !appState.voice.muted;
+        await publishPresenceToRTDB();
+      }
+    };
+
+    async function joinDirectMicrophone() {
+      if (!window.isSecureContext && window.location.hostname !== 'localhost' && window.location.hostname !== '127.0.0.1') {
+        showToast('⚠️ Micro yêu cầu chạy trên HTTPS hoặc localhost (không hỗ trợ file://).');
+        return;
+      }
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        showToast('⚠️ Trình duyệt hoặc khung nhúng đang khóa quyền Micro. Hãy bấm "Mở Tab Riêng" ở góc dưới màn hình!');
+        return;
+      }
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+          video: false
+        });
+        appState.voice.rawMicStream = stream;
+        appState.voice.active = true;
+        appState.voice.muted = false;
+        appState.profile.speaking = true;
+        setupVoiceAudioPipeline(stream);
+        const icon = document.getElementById('micMuteIcon');
+        const text = document.getElementById('micMuteText');
+        const btn = document.getElementById('micMuteBtn');
+        icon.textContent = '🎙️';
+        text.textContent = 'Mic Bật';
+        btn.className = 'flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-emerald-500 text-black text-xs font-extrabold speaking-ring transition';
+        await attachLocalStreamToExistingPeers();
+        await syncVoiceConnectionsWithRoomUsers(appState.usersInRoom);
+        await publishPresenceToRTDB();
+        showToast('🎙️ Đã bật Micro trực tiếp — nút Mic sẽ nhún theo giọng nói của bạn!');
+      } catch (err) {
+        const errName = err?.name || '';
+        if (errName === 'NotAllowedError' || errName === 'SecurityError') {
+          showToast('🚫 Quyền Micro bị chặn bởi trình duyệt hoặc khung Preview! Hãy mở sang Tab trình duyệt riêng & cho phép Micro.');
+        } else if (errName === 'NotFoundError') {
+          showToast('🎤 Không tìm thấy thiết bị Micro trên máy của bạn.');
+        } else {
+          showToast(`⚠️ Không mở được Micro (${errName || 'Lỗi thiết bị'}).`);
+        }
+      }
+    }
+
+    window.adminToggleUserMicFromDropdown = async function() {
+      if (!appState.isAdmin) return;
+      const uid = document.getElementById('adminTargetUserSelect').value;
+      const target = appState.usersInRoom[uid];
+      if (!target) {
+        showToast('Hãy chọn một thành viên!');
+        return;
+      }
+      const nextMuted = !Boolean(target.adminMuted);
+      if (dbConnected && rtdb) {
+        await update(ref(rtdb, `rooms/${appState.roomId}/users/${uid}`), { adminMuted: nextMuted }).catch(() => {});
+      }
+      await pushSystemNotice(nextMuted ? `🔇 ADMIN đã Mute mic của ${target.name}!` : `🎙️ ADMIN đã bật lại mic cho ${target.name}!`);
+    };
+
+    // Order link YouTube chờ ADMIN duyệt
+    window.openVideoOrderModal = function() {
+      renderVideoQueuesUI();
+      document.getElementById('videoOrderModal').style.display = 'flex';
+    };
+    window.closeVideoOrderModal = function() {
+      document.getElementById('videoOrderModal').style.display = 'none';
+    };
+    window.submitUserVideoOrder = async function(e) {
+      e.preventDefault();
+      const title = document.getElementById('orderVideoTitleInput').value.trim();
+      const url = document.getElementById('orderVideoUrlInput').value.trim();
+      const vid = parseYouTubeId(url);
+      if (!vid) {
+        showToast('Link YouTube hoặc ID không hợp lệ!');
+        return;
+      }
+      const nextQ = [...(appState.videoQueue || []), {
+        id: 'q_' + Date.now().toString(36),
+        title: title || `Video ${vid}`,
+        videoId: vid,
+        requestedBy: `${appState.profile.name} (#${appState.profile.shortId})`
+      }];
+      appState.videoQueue = nextQ;
+      renderVideoQueuesUI();
+      if (dbConnected && rtdb) {
+        await set(ref(rtdb, `rooms/${appState.roomId}/videoQueue`), nextQ).catch(() => {});
+      }
+      document.getElementById('orderVideoTitleInput').value = '';
+      document.getElementById('orderVideoUrlInput').value = '';
+      closeVideoOrderModal();
+      await pushSystemNotice(`📥 ${appState.profile.name} order link YouTube "${nextQ[nextQ.length - 1].title}" — chờ ADMIN duyệt!`);
+    };
+
+    window.adminAddDirectToQueue = async function() {
+      if (!appState.isAdmin) return;
+      const raw = document.getElementById('adminQueueDirectUrlInput').value.trim();
+      const vid = parseYouTubeId(raw);
+      if (!vid) { showToast('Link YouTube không hợp lệ!'); return; }
+      const nextQ = [...(appState.videoQueue || []), {
+        id: 'q_' + Date.now().toString(36),
+        title: `ADMIN Order • ${vid}`,
+        videoId: vid,
+        requestedBy: 'ADMIN'
+      }];
+      appState.videoQueue = nextQ;
+      document.getElementById('adminQueueDirectUrlInput').value = '';
+      renderVideoQueuesUI();
+      if (dbConnected && rtdb) {
+        await set(ref(rtdb, `rooms/${appState.roomId}/videoQueue`), nextQ).catch(() => {});
+      }
+    };
+
+    window.adminApproveAndPlayQueuedVideo = async function(qId) {
+      if (!appState.isAdmin) return;
+      const item = (appState.videoQueue || []).find((q) => q.id === qId);
+      if (!item) return;
+      const rest = (appState.videoQueue || []).filter((q) => q.id !== qId);
+      appState.videoQueue = rest;
+      renderVideoQueuesUI();
+      if (dbConnected && rtdb) {
+        await set(ref(rtdb, `rooms/${appState.roomId}/videoQueue`), rest).catch(() => {});
+      }
+      const nextMedia = { ...appState.mediaState, videoId: item.videoId, directVideoUrl: '', title: item.title, isPlaying: true, seekSeconds: 0, updatedAt: Date.now() };
+      currentRenderedVideoId = '';
+      await writeRoomMedia(nextMedia);
+      closeAdminDashboardModal();
+      await pushSystemNotice(`✅ ADMIN duyệt & phát video: "${item.title}"!`);
+    };
+
+    window.adminRemoveQueuedVideo = async function(qId) {
+      if (!appState.isAdmin) return;
+      const rest = (appState.videoQueue || []).filter((q) => q.id !== qId);
+      appState.videoQueue = rest;
+      renderVideoQueuesUI();
+      if (dbConnected && rtdb) {
+        await set(ref(rtdb, `rooms/${appState.roomId}/videoQueue`), rest).catch(() => {});
+      }
+    };
+
+    function renderVideoQueuesUI() {
+      const qList = appState.videoQueue || [];
+      const vBox = document.getElementById('viewerQueuePreviewList');
+      if (vBox) {
+        vBox.innerHTML = qList.length
+          ? qList.map((q) => `<div class="flex items-center justify-between px-2.5 py-1.5 rounded-xl bg-white/5 border border-white/10">
+              <span class="font-bold text-white truncate">${escapeText(q.title)}</span>
+              <span class="text-[10px] text-sky-300 shrink-0 ml-2">${escapeText(q.requestedBy)}</span>
+            </div>`).join('')
+          : '<div class="text-stone-400 text-[11px]">Chưa có video nào trong hàng đợi.</div>';
+      }
+      const aBox = document.getElementById('adminVideoQueueList');
+      if (aBox) {
+        aBox.innerHTML = qList.length
+          ? qList.map((q) => `<div class="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-white/5 border border-white/10">
+              <div class="min-w-0">
+                <div class="font-bold text-white truncate">${escapeText(q.title)}</div>
+                <div class="text-[10px] text-stone-400">${escapeText(q.requestedBy)}</div>
+              </div>
+              <div class="flex items-center gap-1 shrink-0">
+                <button type="button" onclick="adminApproveAndPlayQueuedVideo('${q.id}')" class="px-2 py-1 rounded-lg bg-emerald-500 text-black text-[10px] font-extrabold">▶ Duyệt Phát</button>
+                <button type="button" onclick="adminRemoveQueuedVideo('${q.id}')" class="px-2 py-1 rounded-lg bg-rose-600/30 text-rose-200 text-[10px] font-bold">✕</button>
+              </div>
+            </div>`).join('')
+          : '<div class="text-stone-400 text-[11px]">Chưa có link nào được order.</div>';
+      }
+    }
+
+    // ADMIN đăng nhập & điều khiển
+    window.handleAdminHeaderClick = function() {
+      if (appState.isAdmin) {
+        openAdminDashboardModal();
+      } else {
+        document.getElementById('adminLoginModal').style.display = 'flex';
+      }
+    };
+    window.closeAdminLoginModal = function() {
+      document.getElementById('adminLoginModal').style.display = 'none';
+    };
+    window.submitAdminLogin = async function(e) {
+      e.preventDefault();
+      const u = document.getElementById('adminUsernameInput').value.trim();
+      const p = document.getElementById('adminPasswordInput').value;
+      if (u === 'ADMIN' && p === 'admin') {
+        appState.isAdmin = true;
+        closeAdminLoginModal();
+        document.getElementById('adminHeaderBtnLabel').textContent = 'Bảng Admin';
+        syncYouTubePlayerToMedia(appState.mediaState);
+        await publishPresenceToRTDB();
+        openAdminDashboardModal();
+        showToast('👑 Đã đăng nhập quyền ADMIN!');
+      } else {
+        showToast('Sai tài khoản hoặc mật khẩu ADMIN!');
+      }
+    };
+
+    window.openAdminDashboardModal = function() {
+      if (!appState.isAdmin) return;
+      const sel = document.getElementById('adminTargetUserSelect');
+      sel.innerHTML = '<option value="">-- Chọn thành viên trong rạp --</option>';
+      Object.values(appState.usersInRoom).forEach((u) => {
+        if (u.uid === appState.profile.uid) return;
+        const opt = document.createElement('option');
+        opt.value = u.uid;
+        opt.textContent = `${u.name} (#${u.shortId})${u.caged ? ' [Đang trong chuồng]' : ''}`;
+        sel.appendChild(opt);
+      });
+      document.getElementById('adminVideoTitleInput').value = appState.mediaState.title || '';
+      document.getElementById('adminYoutubeUrlInput').value = appState.mediaState.videoId || '';
+      document.getElementById('adminMarqueeInput').value = appState.mediaState.marquee || '';
+      renderVideoQueuesUI();
+      document.getElementById('adminDashboardModal').style.display = 'flex';
+    };
+
+    window.closeAdminDashboardModal = function() {
+      document.getElementById('adminDashboardModal').style.display = 'none';
+    };
+
+    window.logoutAdminSession = async function() {
+      appState.isAdmin = false;
+      closeAdminDashboardModal();
+      closeAdminLoginModal();
+      document.getElementById('adminHeaderBtnLabel').textContent = 'Admin';
+      const css3dWrapper = document.getElementById('theaterScreenCss3dWrapper');
+      if (css3dWrapper) css3dWrapper.style.pointerEvents = 'none';
+      const webglContainer = document.getElementById('webglCanvasContainer');
+      if (webglContainer) webglContainer.style.pointerEvents = 'auto';
+      syncYouTubePlayerToMedia(appState.mediaState);
+      await publishPresenceToRTDB();
+      showToast('🚪 Đã đăng xuất quyền ADMIN, quay về thành viên bình thường.');
+    };
+
+    async function writeRoomMedia(nextMedia) {
+      appState.mediaState = nextMedia;
+      syncYouTubePlayerToMedia(nextMedia);
+      if (dbConnected && rtdb) {
+        await set(ref(rtdb, `rooms/${appState.roomId}/media`), nextMedia).catch(() => {});
+      }
+    }
+
+    window.adminLoadAndPlayVideo = async function() {
+      if (!appState.isAdmin) return;
+      const raw = document.getElementById('adminYoutubeUrlInput').value.trim();
+      const title = document.getElementById('adminVideoTitleInput').value.trim();
+      const directUrl = parseDirectVideoUrl(raw);
+      const vid = directUrl ? '' : parseYouTubeId(raw);
+      if (!vid && !directUrl) {
+        showToast('Link YouTube, link .mp4/.webm hoặc ID không hợp lệ!');
+        return;
+      }
+      currentRenderedVideoId = '';
+      currentRenderedDirectUrl = '';
+      await writeRoomMedia({
+        ...appState.mediaState,
+        videoId: vid || raw,
+        directVideoUrl: directUrl,
+        title: title || (directUrl ? 'Video Trực Tiếp' : `Video ${vid}`),
+        isPlaying: true,
+        seekSeconds: 0,
+        updatedAt: Date.now()
+      });
+      closeAdminDashboardModal();
+      await pushSystemNotice(`🎬 ADMIN đã phát phim: "${title || vid || directUrl}"!`);
+    };
+
+    window.adminTogglePlayPause = async function() {
+      if (!appState.isAdmin) return;
+      const currentLiveSec = computeLivePlaybackSeconds(appState.mediaState);
+      await writeRoomMedia({
+        ...appState.mediaState,
+        seekSeconds: currentLiveSec,
+        isPlaying: !appState.mediaState.isPlaying,
+        updatedAt: Date.now()
+      });
+    };
+
+    window.adminSeekRelative = async function(deltaSec) {
+      if (!appState.isAdmin) return;
+      const currentLiveSec = computeLivePlaybackSeconds(appState.mediaState);
+      const nextSec = Math.max(0, currentLiveSec + deltaSec);
+      currentRenderedVideoId = '';
+      await writeRoomMedia({
+        ...appState.mediaState,
+        seekSeconds: nextSec,
+        updatedAt: Date.now()
+      });
+    };
+
+    window.adminResyncNow = async function() {
+      if (!appState.isAdmin) return;
+      const currentLiveSec = computeLivePlaybackSeconds(appState.mediaState);
+      currentRenderedVideoId = '';
+      await writeRoomMedia({ ...appState.mediaState, seekSeconds: currentLiveSec, updatedAt: Date.now() });
+      showToast('Đã đồng bộ lại khung hình cho toàn rạp!');
+    };
+
+    window.adminToggleTheaterLights = async function() {
+      if (!appState.isAdmin) return;
+      const nextOff = !Boolean(appState.mediaState.lightsOff);
+      await writeRoomMedia({ ...appState.mediaState, lightsOff: nextOff, updatedAt: Date.now() });
+      await pushSystemNotice(nextOff ? '💡 ADMIN đã tắt đèn rạp để xem phim!' : '💡 ADMIN đã bật đèn sáng khán phòng!');
+    };
+
+    window.adminCageSelectedFromDropdown = async function(shouldCage) {
+      if (!appState.isAdmin) return;
+      const uid = document.getElementById('adminTargetUserSelect').value;
+      const target = appState.usersInRoom[uid];
+      if (!target) {
+        showToast('Hãy chọn một thành viên!');
+        return;
+      }
+      if (dbConnected && rtdb) {
+        await update(ref(rtdb, `rooms/${appState.roomId}/users/${uid}`), {
+          caged: Boolean(shouldCage),
+          seated: !shouldCage
+        }).catch(() => {});
+      }
+      await pushSystemNotice(
+        shouldCage
+          ? `🐕 ADMIN đã nhốt ${target.name} (#${target.shortId}) vào chuồng chó!`
+          : `🔓 ADMIN đã thả ${target.name} (#${target.shortId}) khỏi chuồng chó!`
+      );
+      openAdminDashboardModal();
+    };
+
+    window.adminWhipCagedTarget = async function() {
+      if (!appState.isAdmin) return;
+      const uid = document.getElementById('adminTargetUserSelect').value;
+      const target = appState.usersInRoom[uid];
+      if (!target) {
+        showToast('Hãy chọn thành viên đang ở trong chuồng để quất roi!');
+        return;
+      }
+      if (dbConnected && rtdb) {
+        await update(ref(rtdb, `rooms/${appState.roomId}/users/${uid}`), {
+          caged: true,
+          whipFlashUntil: Date.now() + 2500
+        }).catch(() => {});
+      }
+      await pushSystemNotice(`⚡ ADMIN đứng sát chuồng quất roi vui nhộn vào ${target.name} (#${target.shortId})!`);
+    };
+
+    window.adminUpdateMarquee = async function() {
+      if (!appState.isAdmin) return;
+      const txt = document.getElementById('adminMarqueeInput').value.trim();
+      if (!txt) return;
+      await writeRoomMedia({ ...appState.mediaState, marquee: txt, updatedAt: Date.now() });
+      showToast('Đã cập nhật chữ chạy thông báo!');
+    };
+
+    // Chat (khử trùng lặp tin nhắn chuẩn xác theo messageId / key)
+    function appendChatLine(sender, text, isSystem = false, msgId = '') {
+      if (msgId) {
+        if (seenChatIds.has(msgId)) return;
+        seenChatIds.add(msgId);
+      }
+      const list = document.getElementById('chatFeedList');
+      if (!list) return;
+      const row = document.createElement('div');
+      if (isSystem) {
+        row.className = 'px-2 py-1 rounded-lg bg-amber-400/10 text-amber-200 text-[11px] font-semibold';
+        row.textContent = text;
+      } else {
+        row.className = 'px-2 py-1 rounded-lg bg-white/5 text-stone-200 text-[11px]';
+        row.innerHTML = `<b class="text-amber-300">${escapeText(sender)}:</b> ${escapeText(text)}`;
+      }
+      list.appendChild(row);
+      list.scrollTop = list.scrollHeight;
+    }
+
+    async function pushSystemNotice(text) {
+      const msgId = `sys_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      appendChatLine('Hệ thống', text, true, msgId);
+      if (dbConnected && rtdb) {
+        await push(ref(rtdb, `rooms/${appState.roomId}/chat`), {
+          msgId,
+          sender: 'Hệ thống',
+          text,
+          isSystem: true,
+          createdAt: Date.now()
+        }).catch(() => {});
+      }
+    }
+
+    window.sendChatMessage = async function(e) {
+      e.preventDefault();
+      const inp = document.getElementById('chatMessageInput');
+      const txt = inp.value.trim();
+      if (!txt) return;
+      inp.value = '';
+      const msgId = `msg_${appState.profile.uid}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      appendChatLine(appState.profile.name, txt, false, msgId);
+      if (dbConnected && rtdb) {
+        await push(ref(rtdb, `rooms/${appState.roomId}/chat`), {
+          msgId,
+          sender: appState.profile.name,
+          text: txt,
+          isSystem: false,
+          createdAt: Date.now()
+        }).catch(() => {});
+      }
+    };
+
+    // Đồng bộ Firebase Realtime Database
+    async function publishPresenceToRTDB() {
+      if (!dbConnected || !rtdb) {
+        appState.usersInRoom[appState.profile.uid] = { ...appState.profile, isAdmin: appState.isAdmin };
+        syncAllCharacters3D();
+        return;
+      }
+      const userRef = ref(rtdb, `rooms/${appState.roomId}/users/${appState.profile.uid}`);
+      await onDisconnect(userRef).remove().catch(() => {});
+      await set(userRef, {
+        ...appState.profile,
+        isAdmin: appState.isAdmin,
+        adminMuted: Boolean(appState.voice.adminMuted),
+        updatedAt: Date.now()
+      }).catch(() => {});
+    }
+
+    function connectRealtimeRoom() {
+      const badge = document.getElementById('rtdbStatusBadge');
+      appState.usersInRoom[appState.profile.uid] = { ...appState.profile, isAdmin: appState.isAdmin };
+      syncAllCharacters3D();
+      updateCoinDisplays();
+      refreshSeatedHudBar();
+      syncYouTubePlayerToMedia(appState.mediaState);
+
+      if (!dbConnected || !rtdb) {
+        if (badge) badge.textContent = 'Offline Local';
+        return;
+      }
+      if (badge) {
+        badge.textContent = 'RTDB Live';
+        badge.className = 'px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-400/35 shrink-0';
+      }
+
+      onValue(ref(rtdb, `rooms/${appState.roomId}/media`), (snap) => {
+        if (!snap.exists()) return;
+        const m = snap.val();
+        appState.mediaState = { ...appState.mediaState, ...m };
+        if (appState.mediaState.marquee) {
+          document.getElementById('theaterMarqueeText').textContent = appState.mediaState.marquee;
+        }
+        syncYouTubePlayerToMedia(appState.mediaState);
+      });
+
+      onValue(ref(rtdb, `rooms/${appState.roomId}/users`), (snap) => {
+        const val = snap.exists() ? snap.val() : {};
+        appState.usersInRoom = val;
+        const count = Object.keys(val).length;
+        document.querySelectorAll('#roomOnlineCounter, #marqueeOnlineCounter').forEach((el) => {
+          el.textContent = `${count} người`;
+        });
+        if (document.getElementById('audienceVolumeMixerPanel')?.style.display === 'flex') {
+          renderAudienceVolumeMixer();
+        }
+        syncVoiceConnectionsWithRoomUsers(val);
+
+        const me = val[appState.profile.uid];
+        if (me) {
+          if (me.seatId && me.seatId !== appState.profile.seatId) appState.profile.seatId = me.seatId;
+          if (typeof me.caged === 'boolean') appState.profile.caged = me.caged;
+          if (typeof me.stunnedUntil === 'number') appState.profile.stunnedUntil = me.stunnedUntil;
+          if (typeof me.adminMuted === 'boolean' && !appState.isAdmin) {
+            appState.voice.adminMuted = me.adminMuted;
+            if (me.adminMuted && appState.voice.localStream) {
+              appState.voice.muted = true;
+              appState.voice.localStream.getAudioTracks().forEach((t) => { t.enabled = false; });
+              document.getElementById('micMuteIcon').textContent = '🔇';
+              document.getElementById('micMuteText').textContent = 'Bị Mute';
+            }
+          }
+          refreshSeatedHudBar();
+        }
+        syncAllCharacters3D();
+      });
+
+      onChildAdded(ref(rtdb, `rooms/${appState.roomId}/chat`), (snap) => {
+        const c = snap.val();
+        if (c && c.text) appendChatLine(c.sender || 'Khán giả', c.text, Boolean(c.isSystem), c.msgId || snap.key || '');
+      });
+
+      onChildAdded(ref(rtdb, `rooms/${appState.roomId}/voiceSignals/${appState.profile.uid}`), async (snap) => {
+        const sigKey = snap.key;
+        const sig = snap.val();
+        if (!sigKey || !sig || !sig.fromUid || sig.fromUid === appState.profile.uid) return;
+        if (processedSignalKeys.has(sigKey)) return;
+        processedSignalKeys.add(sigKey);
+
+        try {
+          const pc = await createPeerConnectionForUser(sig.fromUid, false);
+          if (!pc) return;
+          if (sig.type === 'offer' && sig.sdp) {
+            if (pc.signalingState !== 'stable') {
+              await pc.setLocalDescription({ type: 'rollback' }).catch(() => {});
+            }
+            await pc.setRemoteDescription(new RTCSessionDescription(sig.sdp));
+            const answer = await pc.createAnswer();
+            await pc.setLocalDescription(answer);
+            await push(ref(rtdb, `rooms/${appState.roomId}/voiceSignals/${sig.fromUid}`), {
+              fromUid: appState.profile.uid,
+              type: 'answer',
+              sdp: pc.localDescription.toJSON(),
+              createdAt: Date.now()
+            });
+          } else if (sig.type === 'answer' && sig.sdp) {
+            if (pc.signalingState === 'have-local-offer') {
+              await pc.setRemoteDescription(new RTCSessionDescription(sig.sdp));
+            }
+          } else if (sig.type === 'candidate' && sig.candidate) {
+            await pc.addIceCandidate(new RTCIceCandidate(sig.candidate)).catch(() => {});
+          }
+          await remove(ref(rtdb, `rooms/${appState.roomId}/voiceSignals/${appState.profile.uid}/${sigKey}`)).catch(() => {});
+        } catch (_) {}
+      });
+
+      onValue(ref(rtdb, `rooms/${appState.roomId}/videoQueue`), (snap) => {
+        appState.videoQueue = snap.exists() ? Object.values(snap.val()) : [];
+        renderVideoQueuesUI();
+      });
+
+      onValue(ref(rtdb, `rooms/${appState.roomId}/kissRequests/${appState.profile.uid}`), (snap) => {
+        if (!snap.exists()) return;
+        const req = snap.val();
+        if (!req || req.fromUid === appState.profile.uid) return;
+        appState.pendingKissRequest = req;
+        document.getElementById('kissConsentPromptText').textContent =
+          `💋 ${req.fromName} (#${req.fromShortId}) muốn hôn bạn! Bạn có đồng ý không?`;
+        document.getElementById('kissConsentPromptModal').style.display = 'block';
+      });
+
+      publishPresenceToRTDB();
+    }
+
+    document.getElementById('headerProfileName').textContent = appState.profile.name;
+    document.getElementById('headerProfileSwatch').style.backgroundColor = appState.profile.shirtColor;
+    connectRealtimeRoom();
+    openProfileModal(true);
+  </script>
+</body>
+</html>
